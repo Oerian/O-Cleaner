@@ -57,45 +57,58 @@ html[data-ui="studio"] {
   --st-dim2: rgba(24,24,27,0.36);
   --st-mint: #0f766e;
 
-  /* 纯透明光学液态玻璃（自身无多余底色，透出并折射背景图光效） */
-  --st-shell-blur: blur(18px) saturate(185%) brightness(1.03);
-  --st-tile-blur: blur(14px) saturate(190%) brightness(1.04);
-  --st-shell-bg: linear-gradient(150deg, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0.12) 52%, rgba(255,255,255,0.22) 100%);
-  --st-tile-bg: linear-gradient(148deg, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0.14) 54%, rgba(255,255,255,0.24) 100%);
-  --st-tile-clean-bg: linear-gradient(148deg, rgba(255,255,255,0.38) 0%, rgba(255,255,255,0.16) 54%, rgba(255,255,255,0.28) 100%);
+  /* 清透液态玻璃：高通透、锐利折射厚边、悬浮光影（纯无色，随背景图实时折射） */
+  --st-shell-blur: blur(16px) saturate(190%) brightness(1.03);
+  --st-tile-blur: blur(12px) saturate(195%) brightness(1.04);
+  --st-shell-bg: linear-gradient(138deg, rgba(255,255,255,0.56) 0%, rgba(255,255,255,0.14) 46%, rgba(0,0,0,0.028) 68%, rgba(255,255,255,0.40) 100%);
+  --st-tile-bg: linear-gradient(138deg, rgba(255,255,255,0.68) 0%, rgba(255,255,255,0.16) 44%, rgba(0,0,0,0.032) 66%, rgba(255,255,255,0.46) 100%);
+  --st-tile-clean-bg: linear-gradient(138deg, rgba(255,255,255,0.72) 0%, rgba(255,255,255,0.20) 44%, rgba(0,0,0,0.025) 66%, rgba(255,255,255,0.50) 100%);
 
-  /* 3D 光学斜向高光边框与玻璃厚度投影 */
-  --st-bd: rgba(0,0,0,0.09);
-  --st-bd-clean: rgba(0,0,0,0.14);
-  --st-rim-grad: linear-gradient(140deg, rgba(255,255,255,0.96) 0%, rgba(0,0,0,0.07) 44%, rgba(0,0,0,0.12) 74%, rgba(255,255,255,0.86) 100%);
-  --st-rim-clean: linear-gradient(140deg, rgba(255,255,255,0.98) 0%, rgba(0,0,0,0.13) 56%, rgba(255,255,255,0.88) 100%);
+  /* 3D 光学斜向折射倒角与晶体悬浮投影 */
+  --st-bd: rgba(0,0,0,0.10);
+  --st-bd-clean: rgba(0,0,0,0.15);
+  --st-rim-grad: linear-gradient(138deg, rgba(255,255,255,1) 0%, rgba(0,0,0,0.11) 42%, rgba(0,0,0,0.18) 72%, rgba(255,255,255,0.92) 100%);
+  --st-rim-clean: linear-gradient(138deg, rgba(255,255,255,1) 0%, rgba(0,0,0,0.16) 54%, rgba(255,255,255,0.92) 100%);
   --st-shell-shadow:
-    0 18px 48px rgba(0,0,0,0.08),
-    0 2px 6px rgba(0,0,0,0.045),
-    inset 0 1.5px 0 rgba(255,255,255,0.96),
-    inset 1px 0 0 rgba(255,255,255,0.68),
-    inset 0 -1px 0 rgba(0,0,0,0.06);
+    0 20px 50px rgba(0,0,0,0.095),
+    0 3px 10px rgba(0,0,0,0.055),
+    inset 0 2px 3px rgba(255,255,255,0.98),
+    inset 1.5px 0 2px rgba(255,255,255,0.82),
+    inset 0 -2px 4px rgba(0,0,0,0.065),
+    inset -1px 0 2px rgba(0,0,0,0.04);
   --st-tile-shadow:
-    0 10px 26px rgba(0,0,0,0.065),
-    0 1px 3px rgba(0,0,0,0.045),
-    inset 0 1.5px 0 rgba(255,255,255,0.96),
-    inset 1px 0 0 rgba(255,255,255,0.64),
-    inset 0 -1px 0 rgba(0,0,0,0.055);
-  --st-hover-sheen: rgba(255,255,255,0.72);
-  --st-well: rgba(0,0,0,0.045);
-  --st-sub-bg: linear-gradient(160deg, rgba(255,255,255,0.46), rgba(255,255,255,0.22));
+    0 14px 32px rgba(0,0,0,0.085),
+    0 2px 6px rgba(0,0,0,0.05),
+    inset 0 2px 3px rgba(255,255,255,0.98),
+    inset 1.5px 0 2px rgba(255,255,255,0.80),
+    inset 0 -2px 4px rgba(0,0,0,0.06),
+    inset -1px 0 2px rgba(0,0,0,0.035);
+  --st-hover-sheen: rgba(255,255,255,0.85);
+  --st-well: rgba(0,0,0,0.048);
+  --st-sub-bg: linear-gradient(148deg, rgba(255,255,255,0.62), rgba(0,0,0,0.025));
   --st-grain-op: 0;
-  --st-bg-grad: #ffffff;
+  /* 纯白画布 + 极轻无色建筑明暗折光，让无壁纸纯白底也能折射出真实玻璃层次 */
+  --st-bg-grad:
+    radial-gradient(880px 520px at 18% 14%, #ffffff 0%, transparent 62%),
+    radial-gradient(760px 520px at 84% 86%, rgba(0,0,0,0.045) 0%, transparent 64%),
+    linear-gradient(145deg, #ffffff 0%, #f7f7f8 52%, #f0f0f2 100%);
 }
 
-/* 材质切换：高斯磨砂玻璃（白底 / 浅色背景图） */
+/* 材质切换：高斯磨砂玻璃（白底 / 浅色背景图，明显哑光雾化 + 磨砂颗粒） */
 html[data-ui="studio"][data-glass="frosted"] {
-  --st-shell-blur: blur(44px) saturate(140%);
-  --st-tile-blur: blur(36px) saturate(140%);
-  --st-shell-bg: linear-gradient(155deg, rgba(255,255,255,0.66) 0%, rgba(255,255,255,0.52) 100%);
-  --st-tile-bg: linear-gradient(155deg, rgba(255,255,255,0.72) 0%, rgba(255,255,255,0.56) 100%);
-  --st-tile-clean-bg: linear-gradient(155deg, rgba(255,255,255,0.76) 0%, rgba(255,255,255,0.60) 100%);
-  --st-grain-op: 0.032;
+  --st-shell-blur: blur(48px) saturate(125%);
+  --st-tile-blur: blur(40px) saturate(125%);
+  --st-shell-bg: linear-gradient(155deg, rgba(242,242,245,0.80) 0%, rgba(235,235,239,0.72) 100%);
+  --st-tile-bg: linear-gradient(155deg, rgba(248,248,250,0.84) 0%, rgba(238,238,242,0.74) 100%);
+  --st-tile-clean-bg: linear-gradient(155deg, rgba(248,248,250,0.86) 0%, rgba(238,238,242,0.78) 100%);
+  --st-rim-grad: linear-gradient(140deg, rgba(255,255,255,0.72) 0%, rgba(0,0,0,0.07) 55%, rgba(255,255,255,0.55) 100%);
+  --st-shell-shadow:
+    0 10px 26px rgba(0,0,0,0.06),
+    inset 0 1px 0 rgba(255,255,255,0.85);
+  --st-tile-shadow:
+    0 4px 14px rgba(0,0,0,0.045),
+    inset 0 1px 0 rgba(255,255,255,0.82);
+  --st-grain-op: 0.085;
 }
 
 /* ==================== 深色模式（纯中性无偏色，适配深色壁纸或暗色桌面） ==================== */
