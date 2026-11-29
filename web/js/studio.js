@@ -318,13 +318,21 @@
     }));
   }
 
+  function getLayerCleanBytes() {
+    if (!FS || !FS.nodes) return 0;
+    const rows = getStudioRows();
+    return rows.reduce((a, n) => a + (n.cleanable ? (n.size || 0) : 0), 0);
+  }
+
   function renderStudioDriveCard() {
     const card = $("stDriveCard");
     if (!card) return;
     const d = ((STATE && STATE.drives) || []).find(x => x.letter === drive) || (FS && FS.disk) || {};
     const freeBytes = Number(d.free || 0);
     const totalBytes = Math.max(1, Number(d.total || 1));
+    const usedBytes = Math.max(0, totalBytes - freeBytes);
     const selBytes = typeof selTotal === "function" ? selTotal() : 0;
+    const cleanBytes = getLayerCleanBytes();
     const usedPct = Math.min(100, Math.max(0, Number(d.percent || 0)));
     const recPct = Math.min(usedPct, Math.round((selBytes / totalBytes) * 100));
     const keepPct = Math.max(0, usedPct - recPct);
@@ -336,17 +344,36 @@
         <span style="color:var(--st-dim)">${esc(drive)}: ${esc(t("st.freeLabel", "可用"))}</span>
         <span class="st-mono" style="font-size:11px;color:var(--st-mint)">${esc(engTxt)}</span>
       </div>
-      <div class="st-mono" style="font-size:30px;font-weight:600;margin-top:8px;letter-spacing:-0.03em;line-height:1">
-        ${esc(d.free_h || fmt(freeBytes))}
+      <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-top:6px">
+        <div class="st-mono" style="font-size:28px;font-weight:600;letter-spacing:-0.03em;line-height:1">
+          ${esc(d.free_h || fmt(freeBytes))}
+        </div>
+        <span class="st-mono st-dim" style="font-size:11px">${esc(fmt(usedBytes))} / ${esc(fmt(totalBytes))}</span>
       </div>
       <div class="st-bar">
-        <div style="width:${keepPct}%;background:rgba(255,255,255,0.36)"></div>
+        <div style="width:${keepPct}%;background:var(--st-dim2)"></div>
         <div style="width:${recPct}%;background:var(--st-mint)"></div>
       </div>
-      <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--st-dim);margin-top:10px">
-        <span>${esc(t("st.afterFree", "预计可用"))}</span>
-        <span class="st-mono" style="color:var(--st-fg);font-weight:600">${esc(fmt(freeBytes + selBytes))}</span>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:9px;font-size:11.5px">
+        <div style="display:flex;justify-content:space-between;color:var(--st-dim)">
+          <span>${esc(t("st.cleanableLbl", "可清理"))}</span>
+          <span class="st-mono" style="color:var(--st-mint);font-weight:600">${esc(fmt(cleanBytes))}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;color:var(--st-dim)">
+          <span>${esc(t("st.afterFree", "预计可用"))}</span>
+          <span class="st-mono" style="color:var(--st-fg);font-weight:600">${esc(fmt(freeBytes + selBytes))}</span>
+        </div>
+      </div>
+      <div class="st-presets" id="stPresets">
+        <button type="button" data-p="safe">${esc(t("st.presetSafe", "安全清理"))}</button>
+        <button type="button" data-p="deep">${esc(t("st.presetDeep", "深度清理"))}</button>
+        <button type="button" data-p="none">${esc(t("st.presetClear", "清空选择"))}</button>
       </div>`;
+    card.querySelectorAll("#stPresets button").forEach(b => b.addEventListener("click", () => {
+      const real = document.querySelector(`.preset[data-p="${b.dataset.p}"]`);
+      if (real) real.click();
+      setTimeout(syncStudio, 60);
+    }));
   }
 
   function renderStudioCta() {
@@ -376,6 +403,10 @@
       html += `<span style="color:var(--st-dim2)">›</span><button type="button" data-ci="${idx}">${esc(s.name)}</button>`;
     });
     if (totalTxt) html += `<span class="st-mono st-dim" style="margin-left:6px">${esc(totalTxt)}</span>`;
+    const cln = getLayerCleanBytes();
+    if (cln > 0) {
+      html += `<span class="st-crumb-stat st-mono">${esc(t("st.cleanableLbl", "可清理"))} ${esc(fmt(cln))}</span>`;
+    }
     box.innerHTML = html;
     box.querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
       const i = parseInt(b.dataset.ci, 10);
@@ -402,21 +433,22 @@
       host.innerHTML = `<div class="st-dim" style="margin:auto;padding:40px 0">${esc(t("st.empty", "暂无数据"))}</div>`;
       return;
     }
-    const rows = allRows.length > 8
-      ? [
-          ...allRows.slice(0, 7),
-          {
-            _other: true,
-            name: t("st.otherCount", "其他 ({n})").replace("{n}", allRows.length - 7),
-            size: allRows.slice(7).reduce((a, b) => a + (b.size || 0), 0),
-          },
-        ]
-      : allRows;
-
     host.innerHTML = `<div class="st-treemap" id="stTreemap"></div>`;
     const box = $("stTreemap");
     const W = Math.max(320, box.clientWidth || 720);
     const H = Math.max(440, box.clientHeight || 480);
+    const maxTiles = W >= 820 ? 9 : 7;
+    const rows = allRows.length > maxTiles + 1
+      ? [
+          ...allRows.slice(0, maxTiles),
+          {
+            _other: true,
+            name: t("st.otherCount", "其他 ({n})").replace("{n}", allRows.length - maxTiles),
+            size: allRows.slice(maxTiles).reduce((a, b) => a + (b.size || 0), 0),
+          },
+        ]
+      : allRows;
+    const layerTotal = Math.max(1, allRows.reduce((a, b) => a + (b.size || 0), 0));
     const gap = 10;
     const rects = squarify(rows, 0, 0, W, H);
 
@@ -427,49 +459,90 @@
       const picked = !it._other && isRowPicked(it);
       const cleanCls = !it._other && it.cleanable ? " cleanable" : "";
       const pickCls = picked ? " picked" : "";
-      const big = rw >= 260 && rh >= 165;
-      const med = rw >= 160 && rh >= 95;
+      const xl = rw >= 310 && rh >= 260;
+      const big = rw >= 240 && rh >= 165;
+      const med = rw >= 160 && rh >= 130;
       const compact = rw < 145 || rh < 88;
-      const kids = !it._other && big && FS.kids ? (FS.kids[normKey(it.path)] || []).slice(0, 2) : [];
+      const allKids = !it._other && FS.kids ? (FS.kids[normKey(it.path)] || []) : [];
       const parentName = !it._other && stQuery ? String(it.path || "").replace(/\\[^\\]+$/, "") : "";
       const label = it.display_name || it.name;
-      const tip = `${label} · ${fmt(it.size || 0)}`;
+      const pct = ((it.size || 0) / layerTotal * 100);
+      const pctStr = pct >= 10 ? `${pct.toFixed(1)}%` : `${pct.toFixed(1)}%`;
+      const tip = `${label} · ${fmt(it.size || 0)} (${pctStr})`;
 
       if (compact) {
         return `
           <div class="st-tile${cleanCls}${pickCls}" data-idx="${i}" title="${esc(tip)}"
-               style="left:${r.x.toFixed(1)}px;top:${r.y.toFixed(1)}px;width:${rw.toFixed(1)}px;height:${rh.toFixed(1)}px;padding:9px 11px;animation-delay:${i * 28}ms">
+               style="left:${r.x.toFixed(1)}px;top:${r.y.toFixed(1)}px;width:${rw.toFixed(1)}px;height:${rh.toFixed(1)}px;padding:9px 11px;animation-delay:${i * 24}ms">
             <div style="display:flex;align-items:center;gap:6px;min-width:0">
               ${it.cleanable ? `<span data-pick="${i}" style="width:7px;height:7px;border-radius:99px;background:var(--st-mint);flex:0 0 auto;cursor:pointer"></span>` : ""}
               <span class="st-tile-name" style="font-size:12px">${esc(label)}</span>
             </div>
-            <span class="st-tile-size st-mono" style="font-size:12px;color:var(--st-dim)">${esc(fmt(it.size || 0))}</span>
+            <span class="st-tile-size st-mono" style="font-size:11.5px;color:var(--st-dim)">${esc(fmt(it.size || 0))}</span>
           </div>`;
       }
 
-      const nameSz = big ? "20px" : med ? "15px" : "13px";
-      const sizeSz = big ? "21px" : med ? "16px" : "13px";
+      const nameSz = xl ? "20px" : big ? "17px" : med ? "14.5px" : "13px";
+      const sizeSz = xl ? "21px" : big ? "18px" : med ? "15px" : "13px";
+      const catTag = !it._other && it.label && it.label !== label ? it.label : "";
+      const kidCount = allKids.length ? t("st.itemsUnit", "{n} 项").replace("{n}", allKids.length) : "";
+      const metaHtml = `
+        <div class="st-meta">
+          <span class="st-mono">${esc(pctStr)}</span>
+          ${kidCount ? `<span>·</span><span>${esc(kidCount)}</span>` : ""}
+          ${catTag ? `<span class="st-meta-tag">${esc(catTag)}</span>` : ""}
+        </div>`;
+
+      let bodyHtml = "";
+      if (it.cleanable) {
+        const subKids = med && allKids.length ? allKids.slice(0, 2) : [];
+        bodyHtml = `
+          <div style="position:relative;z-index:1">
+            <div class="st-tile-name" style="font-size:${med ? "15px" : "13px"}">${esc(label)}</div>
+            ${parentName ? `<div class="st-dim" style="margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(parentName)}</div>` : metaHtml}
+            ${subKids.length ? `
+              <div class="st-tile-sublist">
+                ${subKids.map(k => `<div class="st-sub-line"><span class="n">${esc(k.name)}</span><span class="s st-mono">${esc(fmt(k.size || 0))}</span></div>`).join("")}
+              </div>` : ""}
+          </div>`;
+      } else if (!it._other && xl && allKids.length) {
+        const maxK = Math.max(1, it.size || 1);
+        const showKids = allKids.slice(0, 6);
+        bodyHtml = `
+          <div class="st-tile-subrow">
+            ${showKids.map(k => {
+              const kp = Math.min(100, Math.max(4, Math.round(((k.size || 0) / maxK) * 100)));
+              return `<div class="st-tile-sub">
+                <div class="n" title="${esc(k.name)}">${esc(k.name)}</div>
+                <div class="s st-mono">${esc(fmt(k.size || 0))} · ${kp}%</div>
+                <div class="st-sub-bar"><span style="width:${kp}%"></span></div>
+              </div>`;
+            }).join("")}
+          </div>`;
+      } else if (!it._other && med && allKids.length) {
+        const showKids = allKids.slice(0, rh >= 210 ? 3 : 2);
+        bodyHtml = `
+          <div class="st-tile-sublist">
+            ${showKids.map(k => `<div class="st-sub-line"><span class="n">${esc(k.name)}</span><span class="s st-mono">${esc(fmt(k.size || 0))}</span></div>`).join("")}
+          </div>`;
+      }
+
       return `
         <div class="st-tile${cleanCls}${pickCls}" data-idx="${i}" title="${esc(tip)}"
-             style="left:${r.x.toFixed(1)}px;top:${r.y.toFixed(1)}px;width:${rw.toFixed(1)}px;height:${rh.toFixed(1)}px;animation-delay:${i * 28}ms">
-          <div class="st-tile-top">
-            ${it.cleanable
-              ? `<span class="st-clean-pill${picked ? " on" : ""}" data-pick="${i}">
-                   <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg>
-                   ${esc(t("badge.clean", "可清理"))}
-                 </span>`
-              : `<span class="st-tile-name" style="font-size:${nameSz}">${esc(label)}</span>`}
-            <span class="st-tile-size st-mono" style="font-size:${sizeSz}">${esc(fmt(it.size || 0))}</span>
+             style="left:${r.x.toFixed(1)}px;top:${r.y.toFixed(1)}px;width:${rw.toFixed(1)}px;height:${rh.toFixed(1)}px;animation-delay:${i * 24}ms">
+          <div>
+            <div class="st-tile-top">
+              ${it.cleanable
+                ? `<span class="st-clean-pill${picked ? " on" : ""}" data-pick="${i}">
+                     <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg>
+                     ${esc(t("badge.clean", "可清理"))}
+                   </span>`
+                : `<span class="st-tile-name" style="font-size:${nameSz}">${esc(label)}</span>`}
+              <span class="st-tile-size st-mono" style="font-size:${sizeSz}">${esc(fmt(it.size || 0))}</span>
+            </div>
+            ${!it.cleanable ? metaHtml : ""}
           </div>
-          ${it.cleanable ? `
-            <div>
-              <div class="st-tile-name" style="font-size:${med ? "15px" : "13px"}">${esc(label)}</div>
-              ${parentName ? `<div class="st-dim" style="margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(parentName)}</div>` : ""}
-            </div>` : ""}
-          ${!it._other && !it.cleanable && kids.length ? `
-            <div class="st-tile-subrow">
-              ${kids.map(k => `<div class="st-tile-sub"><div class="n">${esc(k.name)}</div><div class="s st-mono">${esc(fmt(k.size || 0))}</div></div>`).join("")}
-            </div>` : ""}
+          ${bodyHtml}
         </div>`;
     }).join("");
 
