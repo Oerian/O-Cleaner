@@ -869,6 +869,8 @@ const I18N_EN = {
   "dlg.cancel": "Cancel",
   "dl.undoBtn": "Undo archive",
   "st.studioBtn": "Studio",
+  "st.studioTitle": "Switch to Glass Studio UI",
+  "st.themeToggle": "Toggle Light / Dark Theme",
   "st.classicBtn": "Classic",
   "st.glassClear": "Clear Glass",
   "st.glassFrosted": "Frosted Glass",

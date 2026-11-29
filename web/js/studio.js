@@ -20,6 +20,15 @@
     return m === "frosted" ? "frosted" : "clear";
   }
 
+  function syncThemeIco() {
+    const box = $("stThemeIco");
+    if (!box) return;
+    const dark = document.documentElement.dataset.theme === "dark";
+    box.innerHTML = dark
+      ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`
+      : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+  }
+
   function setGlassMat(mat) {
     const m = mat === "frosted" ? "frosted" : "clear";
     document.documentElement.dataset.glass = m;
@@ -35,6 +44,7 @@
     if (m === "studio") {
       document.documentElement.dataset.glass = getGlassMat();
       ensureMounted();
+      syncThemeIco();
       syncStudio();
     } else if (typeof renderChart === "function" && FS) {
       try { renderOverview(); renderChart(); } catch (_) {}
@@ -168,6 +178,9 @@
           </svg>
           <span id="stMatLbl">${esc(getGlassMat() === "frosted" ? t("st.glassFrosted", "高斯磨砂") : t("st.glassClear", "清透玻璃"))}</span>
         </button>
+        <button type="button" class="st-chip" id="stThemeBtn" title="${esc(t("st.themeToggle", "切换深色 / 浅色主题"))}" aria-label="${esc(t("st.themeToggle", "切换深色 / 浅色主题"))}">
+          <span id="stThemeIco" style="display:inline-flex;align-items:center"></span>
+        </button>
         <button type="button" class="st-chip" id="stBackClassic">${esc(t("st.classicBtn", "经典版"))}</button>
       </div>
 
@@ -227,7 +240,14 @@
         </div>
       </div>`;
 
+    syncThemeIco();
     $("stMatBtn").addEventListener("click", () => setGlassMat(getGlassMat() === "clear" ? "frosted" : "clear"));
+    $("stThemeBtn").addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      if (typeof setTheme === "function") setTheme(next);
+      else document.documentElement.dataset.theme = next;
+      syncThemeIco();
+    });
     $("stBackClassic").addEventListener("click", () => setUiMode("classic"));
     $("stSearch").addEventListener("input", e => {
       stQuery = e.target.value.trim();
