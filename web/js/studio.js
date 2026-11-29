@@ -6,6 +6,7 @@
   const UI_KEY = "oc-ui-mode";
   const MAT_KEY = "oc-glass-mat";
   const ST_THEME_KEY = "oc-st-theme";
+  const ST_BG_KEY = "oc-st-bg";
   let stTab = "treemap";   // treemap | list | games | analysis
   let stQuery = "";
   let _mounted = false;
@@ -22,22 +23,38 @@
   }
 
   function getStTheme() {
-    let th = "dark";
-    try { th = localStorage.getItem(ST_THEME_KEY) || "dark"; } catch (_) {}
-    return th === "light" ? "light" : "dark";
+    let th = "light";
+    try { th = localStorage.getItem(ST_THEME_KEY) || "light"; } catch (_) {}
+    return th === "dark" ? "dark" : "light";
+  }
+
+  function applyStBg(dataUrl) {
+    const bd = $("stBackdrop");
+    if (!bd) return;
+    if (dataUrl) {
+      bd.style.backgroundImage = `url("${dataUrl.replace(/"/g, "")}")`;
+    } else {
+      bd.style.backgroundImage = "";
+    }
+  }
+
+  function loadStBg() {
+    let v = "";
+    try { v = localStorage.getItem(ST_BG_KEY) || ""; } catch (_) {}
+    applyStBg(v);
   }
 
   function syncThemeIco() {
     const box = $("stThemeIco");
     if (!box) return;
-    const dark = document.documentElement.dataset.stTheme !== "light";
+    const dark = document.documentElement.dataset.stTheme === "dark";
     box.innerHTML = dark
       ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`
       : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
   }
 
   function setStTheme(th) {
-    const v = th === "light" ? "light" : "dark";
+    const v = th === "dark" ? "dark" : "light";
     document.documentElement.dataset.stTheme = v;
     try { localStorage.setItem(ST_THEME_KEY, v); } catch (_) {}
     syncThemeIco();
@@ -168,8 +185,9 @@
     if (!root) return;
     _mounted = true;
     root.innerHTML = `
-      <div class="st-backdrop"></div>
+      <div class="st-backdrop" id="stBackdrop"></div>
       <div class="st-grain"></div>
+      <input type="file" id="stBgFile" accept="image/*" style="display:none">
       <div class="st-glass st-cmd">
         <div class="st-brand">
           <span class="st-brand-ico">
@@ -192,6 +210,11 @@
             <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>
           </svg>
           <span id="stMatLbl">${esc(getGlassMat() === "frosted" ? t("st.glassFrosted", "高斯磨砂") : t("st.glassClear", "清透玻璃"))}</span>
+        </button>
+        <button type="button" class="st-chip" id="stBgBtn" title="${esc(t("st.bgBtn", "背景图（左键更换 / 右键恢复纯白）"))}" aria-label="${esc(t("st.bgBtn", "背景图（左键更换 / 右键恢复纯白）"))}">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>
+          </svg>
         </button>
         <button type="button" class="st-chip" id="stThemeBtn" title="${esc(t("st.themeToggle", "切换深色 / 浅色主题"))}" aria-label="${esc(t("st.themeToggle", "切换深色 / 浅色主题"))}">
           <span id="stThemeIco" style="display:inline-flex;align-items:center"></span>
@@ -256,7 +279,40 @@
       </div>`;
 
     syncThemeIco();
+    loadStBg();
     $("stMatBtn").addEventListener("click", () => setGlassMat(getGlassMat() === "clear" ? "frosted" : "clear"));
+    $("stBgBtn").addEventListener("click", () => { const f = $("stBgFile"); if (f) f.click(); });
+    $("stBgBtn").addEventListener("contextmenu", ev => {
+      ev.preventDefault();
+      try { localStorage.removeItem(ST_BG_KEY); } catch (_) {}
+      applyStBg("");
+    });
+    $("stBgFile").addEventListener("change", ev => {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = "";
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 1920;
+          let w = img.width, h = img.height;
+          if (w > maxDim || h > maxDim) {
+            const s = maxDim / Math.max(w, h);
+            w = Math.round(w * s);
+            h = Math.round(h * s);
+          }
+          const cv = document.createElement("canvas");
+          cv.width = w; cv.height = h;
+          cv.getContext("2d").drawImage(img, 0, 0, w, h);
+          const url = cv.toDataURL("image/jpeg", 0.86);
+          applyStBg(url);
+          try { localStorage.setItem(ST_BG_KEY, url); } catch (_) {}
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
     $("stThemeBtn").addEventListener("click", () => setStTheme(getStTheme() === "dark" ? "light" : "dark"));
     $("stBackClassic").addEventListener("click", () => setUiMode("classic"));
     root.addEventListener("pointermove", ev => {

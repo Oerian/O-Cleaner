@@ -871,6 +871,7 @@ const I18N_EN = {
   "st.studioBtn": "Studio",
   "st.studioTitle": "Switch to Glass Studio UI",
   "st.themeToggle": "Toggle Light / Dark Theme",
+  "st.bgBtn": "Wallpaper (Click: set / Right-click: reset white)",
   "st.cleanableLbl": "Cleanable",
   "st.itemsUnit": "{n} items",
   "st.presetSafe": "Safe",

@@ -19,7 +19,7 @@
       if (localStorage.getItem("oc-ui-mode") === "studio") {
         document.documentElement.dataset.ui = "studio";
         document.documentElement.dataset.glass = localStorage.getItem("oc-glass-mat") === "frosted" ? "frosted" : "clear";
-        document.documentElement.dataset.stTheme = localStorage.getItem("oc-st-theme") === "light" ? "light" : "dark";
+        document.documentElement.dataset.stTheme = localStorage.getItem("oc-st-theme") === "dark" ? "dark" : "light";
       }
     } catch (e) {}
   })();
