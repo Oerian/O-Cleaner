@@ -1,0 +1,597 @@
+/* ==================== O-Cleaner Studio 模式（纯净清透玻璃 ↔ 高斯磨砂 + 比例矩形树图） ==================== */
+/* 零第三方依赖；完全复用 app.js 的实时 STATE / FS / selected / selPaths / 分析工具与安全护栏。 */
+(function () {
+  "use strict";
+
+  const UI_KEY = "oc-ui-mode";
+  const MAT_KEY = "oc-glass-mat";
+  let stTab = "treemap";   // treemap | list | games | analysis
+  let stQuery = "";
+  let _mounted = false;
+  let _ro = null;
+
+  function isStudio() {
+    return document.documentElement.dataset.ui === "studio";
+  }
+
+  function getGlassMat() {
+    let m = "clear";
+    try { m = localStorage.getItem(MAT_KEY) || "clear"; } catch (_) {}
+    return m === "frosted" ? "frosted" : "clear";
+  }
+
+  function setGlassMat(mat) {
+    const m = mat === "frosted" ? "frosted" : "clear";
+    document.documentElement.dataset.glass = m;
+    try { localStorage.setItem(MAT_KEY, m); } catch (_) {}
+    const lbl = $("stMatLbl");
+    if (lbl) lbl.textContent = m === "frosted" ? t("st.glassFrosted", "高斯磨砂") : t("st.glassClear", "清透玻璃");
+  }
+
+  function setUiMode(mode) {
+    const m = mode === "studio" ? "studio" : "classic";
+    document.documentElement.dataset.ui = m;
+    try { localStorage.setItem(UI_KEY, m); } catch (_) {}
+    if (m === "studio") {
+      document.documentElement.dataset.glass = getGlassMat();
+      ensureMounted();
+      syncStudio();
+    } else if (typeof renderChart === "function" && FS) {
+      try { renderOverview(); renderChart(); } catch (_) {}
+    }
+  }
+
+  /* ---- Squarified Treemap 算法（温和幂律缩放，兼顾真实占比与小项可读性） ---- */
+  function squarify(items, x, y, w, h) {
+    const rects = [];
+    if (!items.length || w <= 2 || h <= 2) return rects;
+    const weights = items.map(it => Math.pow(Math.max(1, it.size || 1), 0.72));
+    const total = weights.reduce((a, b) => a + b, 0);
+    if (total <= 0) return rects;
+    const areaScale = (w * h) / total;
+    const list = items.map((it, i) => ({ it, area: Math.max(1, weights[i] * areaScale) }));
+
+    function worst(row, side) {
+      if (!row.length || side <= 0) return Infinity;
+      const sum = row.reduce((a, b) => a + b.area, 0);
+      let mx = 0, mn = Infinity;
+      for (const r of row) {
+        if (r.area > mx) mx = r.area;
+        if (r.area < mn) mn = r.area;
+      }
+      const s2 = side * side;
+      return Math.max((s2 * mx) / (sum * sum), (sum * sum) / (s2 * mn));
+    }
+
+    let rx = x, ry = y, rw = w, rh = h;
+    let row = [];
+    for (let i = 0; i < list.length; i++) {
+      const cur = list[i];
+      const side = Math.min(rw, rh);
+      if (!row.length || worst(row.concat(cur), side) <= worst(row, side)) {
+        row.push(cur);
+      } else {
+        layoutRow(row);
+        row = [cur];
+      }
+    }
+    if (row.length) layoutRow(row);
+
+    function layoutRow(r) {
+      const sum = r.reduce((a, b) => a + b.area, 0);
+      const horiz = rw >= rh;
+      if (horiz) {
+        const colW = rh > 0 ? sum / rh : 0;
+        let cy = ry;
+        for (const c of r) {
+          const ch = colW > 0 ? c.area / colW : 0;
+          rects.push({ it: c.it, x: rx, y: cy, w: colW, h: ch });
+          cy += ch;
+        }
+        rx += colW;
+        rw = Math.max(0, rw - colW);
+      } else {
+        const rowH = rw > 0 ? sum / rw : 0;
+        let cx = rx;
+        for (const c of r) {
+          const cw = rowH > 0 ? c.area / rowH : 0;
+          rects.push({ it: c.it, x: cx, y: ry, w: cw, h: rowH });
+          cx += cw;
+        }
+        ry += rowH;
+        rh = Math.max(0, rh - rowH);
+      }
+    }
+    return rects;
+  }
+
+  function isRowPicked(it) {
+    if (!it) return false;
+    return it.target_id && SCAN[it.target_id]
+      ? selected.has(it.target_id)
+      : selPaths.has(it.path);
+  }
+
+  function toggleRowPick(it) {
+    if (!it || it.hidden_group || it.hidden_agg || it.excluded) return;
+    const on = !isRowPicked(it);
+    if (it.target_id && SCAN[it.target_id]) setSel(it.target_id, on);
+    else if (on) selPaths.add(it.path);
+    else selPaths.delete(it.path);
+    updateFooter();
+    syncStudio();
+  }
+
+  function getStudioRows() {
+    if (!FS || !FS.nodes) return [];
+    const parts = typeof fsLayerParts === "function" ? fsLayerParts() : { vis: [], hid: [] };
+    let rows = (parts.vis || []).filter(n => (n.size || 0) > 0 && !n.hidden_agg);
+    if (stQuery) {
+      const q = stQuery.toLowerCase();
+      rows = (FS.nodes || []).filter(n =>
+        (n.size || 0) > 0 && !n.hidden_sys &&
+        (String(n.name || "").toLowerCase().includes(q) || String(n.path || "").toLowerCase().includes(q))
+      );
+    }
+    rows = rows.slice().sort((a, b) => (b.size || 0) - (a.size || 0));
+    return rows;
+  }
+
+  function ensureMounted() {
+    if (_mounted) return;
+    const root = $("studioRoot");
+    if (!root) return;
+    _mounted = true;
+    root.innerHTML = `
+      <div class="st-backdrop"></div>
+      <div class="st-grain"></div>
+      <div class="st-glass st-cmd">
+        <div class="st-brand">
+          <span class="st-brand-ico">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+              <circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 8 8" stroke="var(--st-mint)"/>
+            </svg>
+          </span>
+          <span>O-Cleaner</span>
+        </div>
+        <div class="st-search">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:.65;flex-shrink:0">
+            <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+          </svg>
+          <input id="stSearch" type="text" placeholder="${esc(t("st.searchPh", "搜索"))}" autocomplete="off">
+          <span class="st-kbd">/</span>
+        </div>
+        <div class="st-seg" id="stDrives"></div>
+        <button type="button" class="st-chip" id="stMatBtn">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>
+          </svg>
+          <span id="stMatLbl">${esc(getGlassMat() === "frosted" ? t("st.glassFrosted", "高斯磨砂") : t("st.glassClear", "清透玻璃"))}</span>
+        </button>
+        <button type="button" class="st-chip" id="stBackClassic">${esc(t("st.classicBtn", "经典版"))}</button>
+      </div>
+
+      <div class="st-body">
+        <div class="st-glass st-stage" id="stStage">
+          <div class="st-stage-head">
+            <div class="st-crumbs" id="stCrumbs"></div>
+            <div class="st-seg" id="stViewTabs">
+              <button type="button" data-st="treemap" class="on">${esc(t("st.tabArea", "面积"))}</button>
+              <button type="button" data-st="list">${esc(t("st.tabList", "列表"))}</button>
+              <button type="button" data-st="games">${esc(t("st.tabGames", "游戏"))}</button>
+              <button type="button" data-st="analysis">${esc(t("st.tabAnalysis", "分析"))}</button>
+            </div>
+          </div>
+          <div id="stMain" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>
+        </div>
+
+        <div class="st-side">
+          <div class="st-glass st-side-card" id="stDriveCard"></div>
+          <div class="st-glass st-side-card" style="flex:1;display:flex;flex-direction:column;gap:8px">
+            <div style="font-size:12px;font-weight:600;color:var(--st-dim);margin-bottom:2px">${esc(t("st.toolsTitle", "工具"))}</div>
+            <button type="button" class="st-tool-row" data-st-tool="games">
+              <span class="st-tool-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4M8 10v4M15 11h.01M18 13h.01"/></svg></span>
+              <span style="flex:1;font-weight:500">${esc(t("st.toolGames", "游戏残留"))}</span>
+              <span class="st-mono st-dim" id="stToolGamesStat">—</span>
+            </button>
+            <button type="button" class="st-tool-row" data-st-tool="slim">
+              <span class="st-tool-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg></span>
+              <span style="flex:1;font-weight:500">${esc(t("st.toolSlim", "系统瘦身"))}</span>
+              <span class="st-mono st-dim">DISM</span>
+            </button>
+            <button type="button" class="st-tool-row" data-st-tool="junction">
+              <span class="st-tool-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 3h6v6M10 14 21 3M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg></span>
+              <span style="flex:1;font-weight:500">${esc(t("st.toolMove", "无损搬家"))}</span>
+              <span class="st-dim">Junction</span>
+            </button>
+            <button type="button" class="st-tool-row" data-st-tool="dup">
+              <span class="st-tool-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></span>
+              <span style="flex:1;font-weight:500">${esc(t("st.toolDup", "重复文件"))}</span>
+              <span class="st-dim">SHA-256</span>
+            </button>
+            <button type="button" class="st-tool-row" data-st-tool="appclean">
+              <span class="st-tool-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"/></svg></span>
+              <span style="flex:1;font-weight:500">${esc(t("st.toolApp", "应用专清"))}</span>
+              <span class="st-dim">Cache</span>
+            </button>
+          </div>
+          <button type="button" class="st-cta" id="stCtaBtn" disabled>
+            <div>
+              <div class="st-dim" id="stCtaSub">${esc(t("st.selZero", "未选择"))}</div>
+              <div class="st-mono" style="font-size:19px;font-weight:600;margin-top:2px" id="stCtaMain">${esc(t("st.cleanAction", "清理"))} 0 B</div>
+            </div>
+            <span class="st-cta-arrow">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+            </span>
+          </button>
+        </div>
+      </div>`;
+
+    $("stMatBtn").addEventListener("click", () => setGlassMat(getGlassMat() === "clear" ? "frosted" : "clear"));
+    $("stBackClassic").addEventListener("click", () => setUiMode("classic"));
+    $("stSearch").addEventListener("input", e => {
+      stQuery = e.target.value.trim();
+      renderStudioMain();
+    });
+    $("stViewTabs").querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+      stTab = b.dataset.st;
+      $("stViewTabs").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+      if (stTab === "games" && !STEAM && typeof loadSteam === "function") {
+        loadSteam().then(() => { if (isStudio()) renderStudioMain(); }).catch(() => {});
+      }
+      renderStudioMain();
+    }));
+    root.querySelectorAll("[data-st-tool]").forEach(b => b.addEventListener("click", () => {
+      const k = b.dataset.stTool;
+      if (k === "games") {
+        stTab = "games";
+        $("stViewTabs").querySelectorAll("button").forEach(x => x.classList.toggle("on", x.dataset.st === "games"));
+        if (!STEAM && typeof loadSteam === "function") {
+          loadSteam().then(() => { if (isStudio()) renderStudioMain(); }).catch(() => {});
+        }
+        renderStudioMain();
+      } else if (k === "slim" && typeof openSysSlim === "function") openSysSlim();
+      else if (k === "junction" && typeof openJunctionMove === "function") openJunctionMove();
+      else if (k === "dup" && typeof openDupFiles === "function") openDupFiles();
+      else if (k === "appclean" && typeof openAppClean === "function") openAppClean();
+    }));
+    $("stCtaBtn").addEventListener("click", () => {
+      const realBtn = $("btnClean");
+      if (realBtn && !realBtn.disabled) realBtn.click();
+    });
+
+    if (typeof ResizeObserver === "function") {
+      _ro = new ResizeObserver(() => {
+        if (isStudio() && stTab === "treemap") renderTreemap();
+      });
+      _ro.observe($("stStage"));
+    }
+  }
+
+  function renderStudioDrives() {
+    const box = $("stDrives");
+    if (!box) return;
+    const list = (STATE && STATE.drives) || [];
+    box.innerHTML = list.map(d =>
+      `<button type="button" data-d="${esc(d.letter)}" class="${d.letter === drive ? "on" : ""}">${esc(d.letter)}: ${d.percent}%</button>`
+    ).join("");
+    box.querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+      const real = document.querySelector(`.drv[data-l="${b.dataset.d}"]`);
+      if (real) real.click();
+    }));
+  }
+
+  function renderStudioDriveCard() {
+    const card = $("stDriveCard");
+    if (!card) return;
+    const d = ((STATE && STATE.drives) || []).find(x => x.letter === drive) || (FS && FS.disk) || {};
+    const freeBytes = Number(d.free || 0);
+    const totalBytes = Math.max(1, Number(d.total || 1));
+    const selBytes = typeof selTotal === "function" ? selTotal() : 0;
+    const usedPct = Math.min(100, Math.max(0, Number(d.percent || 0)));
+    const recPct = Math.min(usedPct, Math.round((selBytes / totalBytes) * 100));
+    const keepPct = Math.max(0, usedPct - recPct);
+    const engTxt = FS && FS.engine_secs != null
+      ? `${FS.engine === "mft" ? "MFT" : FS.engine === "wiztree" ? "WizTree" : "Scan"} ${FS.engine_secs}s`
+      : (FS && FS.engine ? String(FS.engine).toUpperCase() : "—");
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
+        <span style="color:var(--st-dim)">${esc(drive)}: ${esc(t("st.freeLabel", "可用"))}</span>
+        <span class="st-mono" style="font-size:11px;color:var(--st-mint)">${esc(engTxt)}</span>
+      </div>
+      <div class="st-mono" style="font-size:30px;font-weight:600;margin-top:8px;letter-spacing:-0.03em;line-height:1">
+        ${esc(d.free_h || fmt(freeBytes))}
+      </div>
+      <div class="st-bar">
+        <div style="width:${keepPct}%;background:rgba(255,255,255,0.36)"></div>
+        <div style="width:${recPct}%;background:var(--st-mint)"></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--st-dim);margin-top:10px">
+        <span>${esc(t("st.afterFree", "预计可用"))}</span>
+        <span class="st-mono" style="color:var(--st-fg);font-weight:600">${esc(fmt(freeBytes + selBytes))}</span>
+      </div>`;
+  }
+
+  function renderStudioCta() {
+    const btn = $("stCtaBtn"), sub = $("stCtaSub"), main = $("stCtaMain");
+    if (!btn || !sub || !main) return;
+    const n = selected.size + selPaths.size;
+    const bytes = typeof selTotal === "function" ? selTotal() : 0;
+    btn.disabled = n === 0;
+    sub.textContent = n > 0
+      ? t("st.selCount", "已选 {n} 项").replace("{n}", n)
+      : t("st.selZero", "未选择");
+    main.textContent = `${t("st.cleanAction", "清理")} ${fmt(bytes)}`;
+    const gmStat = $("stToolGamesStat");
+    if (gmStat && STEAM && STEAM.orphans) {
+      const osz = STEAM.orphans.reduce((a, b) => a + (b.size || 0), 0);
+      gmStat.textContent = osz > 0 ? fmt(osz) : `${(STEAM.games || []).length}`;
+    }
+  }
+
+  function renderCrumbs() {
+    const box = $("stCrumbs");
+    if (!box) return;
+    const cur = fsStack.length ? fsStack[fsStack.length - 1] : null;
+    const totalTxt = FS ? (cur ? fmt(cur.size || 0) : (FS.scanned_total_h || "")) : "";
+    let html = `<button type="button" data-ci="-1" style="font-weight:600;color:var(--st-fg)">${esc(drive)}:\\</button>`;
+    fsStack.forEach((s, idx) => {
+      html += `<span style="color:var(--st-dim2)">›</span><button type="button" data-ci="${idx}">${esc(s.name)}</button>`;
+    });
+    if (totalTxt) html += `<span class="st-mono st-dim" style="margin-left:6px">${esc(totalTxt)}</span>`;
+    box.innerHTML = html;
+    box.querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+      const i = parseInt(b.dataset.ci, 10);
+      fsStack = i < 0 ? [] : fsStack.slice(0, i + 1);
+      if (typeof renderOverview === "function") renderOverview();
+      if (typeof renderChart === "function") renderChart();
+      syncStudio();
+    }));
+  }
+
+  function renderTreemap() {
+    const host = $("stMain");
+    if (!host) return;
+    const stage = $("stStage");
+    const busy = !!$("fsScanning");
+    if (stage) stage.classList.toggle("st-scanning", busy);
+
+    if (!FS || !FS.nodes) {
+      host.innerHTML = `<div class="st-dim" style="margin:auto;padding:40px 0">${esc(busy ? t("st.scanning", "正在扫描…") : t("st.empty", "暂无数据"))}</div>`;
+      return;
+    }
+    const allRows = getStudioRows();
+    if (!allRows.length) {
+      host.innerHTML = `<div class="st-dim" style="margin:auto;padding:40px 0">${esc(t("st.empty", "暂无数据"))}</div>`;
+      return;
+    }
+    const rows = allRows.length > 8
+      ? [
+          ...allRows.slice(0, 7),
+          {
+            _other: true,
+            name: t("st.otherCount", "其他 ({n})").replace("{n}", allRows.length - 7),
+            size: allRows.slice(7).reduce((a, b) => a + (b.size || 0), 0),
+          },
+        ]
+      : allRows;
+
+    host.innerHTML = `<div class="st-treemap" id="stTreemap"></div>`;
+    const box = $("stTreemap");
+    const W = Math.max(320, box.clientWidth || 720);
+    const H = Math.max(440, box.clientHeight || 480);
+    const gap = 10;
+    const rects = squarify(rows, 0, 0, W, H);
+
+    box.innerHTML = rects.map((r, i) => {
+      const it = r.it;
+      const rw = Math.max(44, r.w - gap);
+      const rh = Math.max(44, r.h - gap);
+      const picked = !it._other && isRowPicked(it);
+      const cleanCls = !it._other && it.cleanable ? " cleanable" : "";
+      const pickCls = picked ? " picked" : "";
+      const big = rw >= 260 && rh >= 165;
+      const med = rw >= 160 && rh >= 95;
+      const compact = rw < 145 || rh < 88;
+      const kids = !it._other && big && FS.kids ? (FS.kids[normKey(it.path)] || []).slice(0, 2) : [];
+      const parentName = !it._other && stQuery ? String(it.path || "").replace(/\\[^\\]+$/, "") : "";
+      const label = it.display_name || it.name;
+      const tip = `${label} · ${fmt(it.size || 0)}`;
+
+      if (compact) {
+        return `
+          <div class="st-tile${cleanCls}${pickCls}" data-idx="${i}" title="${esc(tip)}"
+               style="left:${r.x.toFixed(1)}px;top:${r.y.toFixed(1)}px;width:${rw.toFixed(1)}px;height:${rh.toFixed(1)}px;padding:9px 11px;animation-delay:${i * 28}ms">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0">
+              ${it.cleanable ? `<span data-pick="${i}" style="width:7px;height:7px;border-radius:99px;background:var(--st-mint);flex:0 0 auto;cursor:pointer"></span>` : ""}
+              <span class="st-tile-name" style="font-size:12px">${esc(label)}</span>
+            </div>
+            <span class="st-tile-size st-mono" style="font-size:12px;color:var(--st-dim)">${esc(fmt(it.size || 0))}</span>
+          </div>`;
+      }
+
+      const nameSz = big ? "20px" : med ? "15px" : "13px";
+      const sizeSz = big ? "21px" : med ? "16px" : "13px";
+      return `
+        <div class="st-tile${cleanCls}${pickCls}" data-idx="${i}" title="${esc(tip)}"
+             style="left:${r.x.toFixed(1)}px;top:${r.y.toFixed(1)}px;width:${rw.toFixed(1)}px;height:${rh.toFixed(1)}px;animation-delay:${i * 28}ms">
+          <div class="st-tile-top">
+            ${it.cleanable
+              ? `<span class="st-clean-pill${picked ? " on" : ""}" data-pick="${i}">
+                   <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg>
+                   ${esc(t("badge.clean", "可清理"))}
+                 </span>`
+              : `<span class="st-tile-name" style="font-size:${nameSz}">${esc(label)}</span>`}
+            <span class="st-tile-size st-mono" style="font-size:${sizeSz}">${esc(fmt(it.size || 0))}</span>
+          </div>
+          ${it.cleanable ? `
+            <div>
+              <div class="st-tile-name" style="font-size:${med ? "15px" : "13px"}">${esc(label)}</div>
+              ${parentName ? `<div class="st-dim" style="margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(parentName)}</div>` : ""}
+            </div>` : ""}
+          ${!it._other && !it.cleanable && kids.length ? `
+            <div class="st-tile-subrow">
+              ${kids.map(k => `<div class="st-tile-sub"><div class="n">${esc(k.name)}</div><div class="s st-mono">${esc(fmt(k.size || 0))}</div></div>`).join("")}
+            </div>` : ""}
+        </div>`;
+    }).join("");
+
+    box.querySelectorAll("[data-pick]").forEach(el => el.addEventListener("click", ev => {
+      ev.stopPropagation();
+      toggleRowPick(rects[+el.dataset.pick].it);
+    }));
+    box.querySelectorAll(".st-tile").forEach(el => {
+      const it = rects[+el.dataset.idx].it;
+      el.addEventListener("click", ev => {
+        if (ev.target.closest("[data-pick]")) return;
+        if (it._other) {
+          stTab = "list";
+          document.querySelectorAll("#stViewTabs button").forEach(x => x.classList.toggle("on", x.dataset.st === "list"));
+          syncStudio();
+          return;
+        }
+        if (ev.ctrlKey || ev.metaKey) { toggleRowPick(it); return; }
+        if (it.type === "dir" && it.can_drill) {
+          fsDrill(it).then(() => syncStudio());
+        } else if (typeof showDetail === "function") {
+          showDetail(it);
+        }
+      });
+      el.addEventListener("contextmenu", ev => {
+        if (it._other) return;
+        ev.preventDefault();
+        if (typeof openRowOverride === "function") openRowOverride(it);
+      });
+    });
+  }
+
+  function renderStudioList() {
+    const host = $("stMain");
+    if (!host) return;
+    const rows = getStudioRows().slice(0, 60);
+    if (!rows.length) {
+      host.innerHTML = `<div class="st-dim" style="margin:auto;padding:40px 0">${esc(t("st.empty", "暂无数据"))}</div>`;
+      return;
+    }
+    host.innerHTML = `<div class="st-list">${rows.map((it, i) => {
+      const picked = isRowPicked(it);
+      return `<div class="st-lrow${it.cleanable ? " cleanable" : ""}" data-li="${i}">
+        <input type="checkbox" class="st-lchk" data-li="${i}" ${picked ? "checked" : ""}>
+        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500">${esc(it.display_name || it.name)}</span>
+        ${it.cleanable ? `<span class="st-clean-pill">${esc(t("badge.clean", "可清理"))}</span>` : ""}
+        <span class="st-mono" style="font-size:12.5px;font-weight:600">${esc(fmt(it.size || 0))}</span>
+      </div>`;
+    }).join("")}</div>`;
+    host.querySelectorAll(".st-lchk").forEach(cb => cb.addEventListener("click", ev => {
+      ev.stopPropagation();
+      toggleRowPick(rows[+cb.dataset.li]);
+    }));
+    host.querySelectorAll(".st-lrow").forEach(row => row.addEventListener("click", ev => {
+      if (ev.target.classList.contains("st-lchk")) return;
+      const it = rows[+row.dataset.li];
+      if (it.type === "dir" && it.can_drill) fsDrill(it).then(() => syncStudio());
+      else if (typeof showDetail === "function") showDetail(it);
+    }));
+  }
+
+  function renderStudioGames() {
+    const host = $("stMain");
+    if (!host) return;
+    const list = []
+      .concat((STEAM && STEAM.games) || [])
+      .concat((GAMES && GAMES.epic && GAMES.epic.games) || [])
+      .concat((GAMES && GAMES.gog && GAMES.gog.games) || []);
+    if (!list.length) {
+      host.innerHTML = `<div class="st-dim" style="margin:auto;padding:40px 0">${esc(t("st.loadingGames", "正在读取游戏库…"))}</div>`;
+      return;
+    }
+    list.sort((a, b) => (b.size || 0) - (a.size || 0));
+    host.innerHTML = `<div class="st-list">${list.slice(0, 60).map((g, i) => `
+      <div class="st-lrow" data-gi="${i}">
+        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500">${esc(g.name || g.title || g.path)}</span>
+        <span class="st-dim">${esc(g.platform || "Steam")}</span>
+        <span class="st-mono" style="font-size:12.5px;font-weight:600">${esc(g.size_h || fmt(g.size || 0))}</span>
+      </div>`).join("")}</div>`;
+    host.querySelectorAll(".st-lrow").forEach(row => row.addEventListener("click", () => {
+      const g = list[+row.dataset.gi];
+      if (g && typeof showDetail === "function") showDetail({ ...g, type: "dir", path: g.path || g.install_dir || "" });
+    }));
+  }
+
+  function renderStudioAnalysis() {
+    const host = $("stMain");
+    if (!host) return;
+    const cards = [
+      { k: "bf", name: t("bf.title", "全盘大文件排行"), fn: () => typeof openBigFiles === "function" && openBigFiles() },
+      { k: "dup", name: t("dup.title", "重复大文件"), fn: () => typeof openDupFiles === "function" && openDupFiles() },
+      { k: "ac", name: t("ac.title", "应用专清"), fn: () => typeof openAppClean === "function" && openAppClean() },
+      { k: "bw", name: t("bw.title", "毒瘤软件清除"), fn: () => typeof openBloatware === "function" && openBloatware() },
+      { k: "slim", name: t("slim.title", "Windows 官方组件安全瘦身"), fn: () => typeof openSysSlim === "function" && openSysSlim() },
+      { k: "jm", name: t("st.toolMove", "无损搬家"), fn: () => typeof openJunctionMove === "function" && openJunctionMove() },
+      { k: "dl", name: t("dl.title", "下载目录整理建议"), fn: () => typeof openDownloadsAdvice === "function" && openDownloadsAdvice() },
+      { k: "snap", name: t("snap.title", "磁盘快照对比"), fn: () => typeof openSnapDiff === "function" && openSnapDiff() },
+    ];
+    host.innerHTML = `<div class="st-an-grid">${cards.map((c, i) => `
+      <div class="st-an-card" data-ai="${i}">
+        <div style="font-size:14px;font-weight:600;color:var(--st-fg)">${esc(c.name)}</div>
+        <div class="st-dim" style="margin-top:auto">${esc(t("st.openTool", "打开"))} →</div>
+      </div>`).join("")}</div>`;
+    host.querySelectorAll(".st-an-card").forEach(el => el.addEventListener("click", () => cards[+el.dataset.ai].fn()));
+  }
+
+  function renderStudioMain() {
+    renderCrumbs();
+    if (stTab === "treemap") renderTreemap();
+    else if (stTab === "list") renderStudioList();
+    else if (stTab === "games") renderStudioGames();
+    else renderStudioAnalysis();
+  }
+
+  function syncStudio() {
+    if (!isStudio()) return;
+    ensureMounted();
+    renderStudioDrives();
+    renderStudioDriveCard();
+    renderStudioCta();
+    renderStudioMain();
+  }
+
+  /* ---- 挂载切换按钮、快捷键与自动同步 ---- */
+  window._studioSync = syncStudio;
+  window.setUiMode = setUiMode;
+
+  const btnUi = $("btnUiMode");
+  if (btnUi) {
+    btnUi.addEventListener("click", () => setUiMode(isStudio() ? "classic" : "studio"));
+  }
+
+  document.addEventListener("keydown", ev => {
+    if (!isStudio()) return;
+    if (ev.key === "/" && !/INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || "")) {
+      ev.preventDefault();
+      const s = $("stSearch");
+      if (s) s.focus();
+    }
+  });
+
+  // 监听经典 DOM 关键节点变动，保证任何扫描/切盘/勾选/清理后 Studio 自动刷新
+  let _syncTimer = null;
+  const scheduleSync = () => {
+    if (!isStudio()) return;
+    clearTimeout(_syncTimer);
+    _syncTimer = setTimeout(syncStudio, 60);
+  };
+  if (typeof MutationObserver === "function") {
+    const mo = new MutationObserver(scheduleSync);
+    ["fsChart", "drives", "selSize", "fsOverview"].forEach(id => {
+      const el = $(id);
+      if (el) mo.observe(el, { childList: true, subtree: true, characterData: true });
+    });
+  }
+
+  // 启动时按用户上次偏好恢复界面模式（默认 classic，零破坏）
+  try {
+    const saved = localStorage.getItem(UI_KEY);
+    if (saved === "studio") setUiMode("studio");
+  } catch (_) {}
+})();

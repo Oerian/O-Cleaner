@@ -323,6 +323,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, fp.read_bytes(), ctype)
             except OSError:
                 return self._send(404, b"", ctype)
+        if route.startswith("/css/") and route.endswith(".css"):
+            name = route[len("/css/"):]
+            ctype = "text/css; charset=utf-8"
+            if not re.fullmatch(r"[a-z0-9_-]+\.css", name):
+                return self._send(404, b"", ctype)
+            css_dir = (Path(_core.WEB_DIR) / "css").resolve()
+            fp = (css_dir / name).resolve()
+            if fp.parent != css_dir:
+                return self._send(404, b"", ctype)
+            try:
+                return self._send(200, fp.read_bytes(), ctype)
+            except OSError:
+                return self._send(404, b"", ctype)
         if route in ("/favicon.ico", "/icon.ico"):
             try:
                 ico = (_core.WEB_DIR / "icon.ico").read_bytes()
