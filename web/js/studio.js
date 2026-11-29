@@ -5,6 +5,7 @@
 
   const UI_KEY = "oc-ui-mode";
   const MAT_KEY = "oc-glass-mat";
+  const ST_THEME_KEY = "oc-st-theme";
   let stTab = "treemap";   // treemap | list | games | analysis
   let stQuery = "";
   let _mounted = false;
@@ -20,13 +21,26 @@
     return m === "frosted" ? "frosted" : "clear";
   }
 
+  function getStTheme() {
+    let th = "dark";
+    try { th = localStorage.getItem(ST_THEME_KEY) || "dark"; } catch (_) {}
+    return th === "light" ? "light" : "dark";
+  }
+
   function syncThemeIco() {
     const box = $("stThemeIco");
     if (!box) return;
-    const dark = document.documentElement.dataset.theme === "dark";
+    const dark = document.documentElement.dataset.stTheme !== "light";
     box.innerHTML = dark
       ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`
       : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+  }
+
+  function setStTheme(th) {
+    const v = th === "light" ? "light" : "dark";
+    document.documentElement.dataset.stTheme = v;
+    try { localStorage.setItem(ST_THEME_KEY, v); } catch (_) {}
+    syncThemeIco();
   }
 
   function setGlassMat(mat) {
@@ -43,6 +57,7 @@
     try { localStorage.setItem(UI_KEY, m); } catch (_) {}
     if (m === "studio") {
       document.documentElement.dataset.glass = getGlassMat();
+      document.documentElement.dataset.stTheme = getStTheme();
       ensureMounted();
       syncThemeIco();
       syncStudio();
@@ -242,13 +257,15 @@
 
     syncThemeIco();
     $("stMatBtn").addEventListener("click", () => setGlassMat(getGlassMat() === "clear" ? "frosted" : "clear"));
-    $("stThemeBtn").addEventListener("click", () => {
-      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-      if (typeof setTheme === "function") setTheme(next);
-      else document.documentElement.dataset.theme = next;
-      syncThemeIco();
-    });
+    $("stThemeBtn").addEventListener("click", () => setStTheme(getStTheme() === "dark" ? "light" : "dark"));
     $("stBackClassic").addEventListener("click", () => setUiMode("classic"));
+    root.addEventListener("pointermove", ev => {
+      const tile = ev.target && ev.target.closest ? ev.target.closest(".st-tile") : null;
+      if (!tile) return;
+      const r = tile.getBoundingClientRect();
+      tile.style.setProperty("--st-mx", `${(ev.clientX - r.left).toFixed(1)}px`);
+      tile.style.setProperty("--st-my", `${(ev.clientY - r.top).toFixed(1)}px`);
+    }, { passive: true });
     $("stSearch").addEventListener("input", e => {
       stQuery = e.target.value.trim();
       renderStudioMain();

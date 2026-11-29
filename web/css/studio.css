@@ -28,8 +28,8 @@ html[data-ui="studio"] body {
   padding: 0;
   min-height: 100vh;
   overflow-x: hidden;
-  background: #060910;
-  color: rgba(255,255,255,0.94);
+  background: #070c16;
+  color: rgba(255,255,255,0.95);
   font-family: "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", sans-serif;
 }
 html[data-ui="studio"] > body > header,
@@ -50,72 +50,117 @@ html[data-ui="studio"] #studioRoot {
   gap: 14px;
 }
 
-/* 暗色默认变量（v5 纯净清透玻璃） */
+/* ==================== 暗色默认：清透液态玻璃 (Clear Liquid Glass) ==================== */
 html[data-ui="studio"] {
-  --st-fg: rgba(255,255,255,0.94);
-  --st-dim: rgba(255,255,255,0.54);
+  --st-fg: rgba(255,255,255,0.95);
+  --st-dim: rgba(255,255,255,0.56);
   --st-dim2: rgba(255,255,255,0.36);
   --st-mint: #5eead4;
-  --st-shell-blur: blur(18px) saturate(165%);
-  --st-tile-blur: blur(14px) saturate(170%);
-  --st-shell-bg: rgba(255,255,255,0.045);
-  --st-tile-bg: rgba(255,255,255,0.048);
-  --st-tile-clean-bg: rgba(94,234,212,0.085);
-  --st-bd: rgba(255,255,255,0.14);
-  --st-bd-clean: rgba(94,234,212,0.34);
-  --st-shell-shadow: 0 20px 50px rgba(0,0,0,0.34), inset 0 1px 0 rgba(255,255,255,0.28);
-  --st-tile-shadow: 0 10px 26px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.22);
-  --st-well: rgba(0,0,0,0.20);
-  --st-sub-bg: rgba(0,0,0,0.18);
+
+  /* 液态清透玻璃光学参数 */
+  --st-shell-blur: blur(16px) saturate(190%) brightness(1.05);
+  --st-tile-blur: blur(12px) saturate(195%) brightness(1.06);
+  --st-shell-bg: linear-gradient(152deg, rgba(255,255,255,0.105) 0%, rgba(255,255,255,0.032) 45%, rgba(255,255,255,0.055) 100%);
+  --st-tile-bg: linear-gradient(148deg, rgba(255,255,255,0.125) 0%, rgba(255,255,255,0.035) 48%, rgba(255,255,255,0.062) 100%);
+  --st-tile-clean-bg: linear-gradient(148deg, rgba(94,234,212,0.18) 0%, rgba(45,212,191,0.06) 52%, rgba(94,234,212,0.11) 100%);
+
+  /* 3D 光学斜向高光边框与玻璃厚度阴影 */
+  --st-bd: rgba(255,255,255,0.18);
+  --st-bd-clean: rgba(153,246,228,0.44);
+  --st-rim-grad: linear-gradient(140deg, rgba(255,255,255,0.52) 0%, rgba(255,255,255,0.14) 36%, rgba(255,255,255,0.04) 68%, rgba(255,255,255,0.28) 100%);
+  --st-rim-clean: linear-gradient(140deg, rgba(204,251,241,0.72) 0%, rgba(94,234,212,0.22) 45%, rgba(94,234,212,0.08) 72%, rgba(153,246,228,0.45) 100%);
+  --st-shell-shadow:
+    0 24px 60px rgba(0,0,0,0.46),
+    0 2px 10px rgba(0,0,0,0.26),
+    inset 0 1.5px 0 rgba(255,255,255,0.42),
+    inset 1px 0 0 rgba(255,255,255,0.16),
+    inset 0 -1px 0 rgba(0,0,0,0.28);
+  --st-tile-shadow:
+    0 14px 32px rgba(0,0,0,0.30),
+    0 2px 6px rgba(0,0,0,0.18),
+    inset 0 1.5px 0 rgba(255,255,255,0.38),
+    inset 1px 0 0 rgba(255,255,255,0.14),
+    inset 0 -1px 0 rgba(0,0,0,0.24);
+  --st-hover-sheen: rgba(255,255,255,0.16);
+  --st-well: rgba(4,8,16,0.28);
+  --st-sub-bg: linear-gradient(160deg, rgba(255,255,255,0.075), rgba(0,0,0,0.20));
   --st-grain-op: 0;
   --st-bg-grad:
-    radial-gradient(900px 520px at 16% 12%, rgba(59,130,246,0.22), transparent 65%),
-    radial-gradient(760px 540px at 84% 78%, rgba(20,184,166,0.19), transparent 66%),
-    radial-gradient(640px 440px at 56% 40%, rgba(148,163,184,0.09), transparent 65%),
-    linear-gradient(155deg, #0d1524 0%, #090e18 52%, #060910 100%);
+    radial-gradient(960px 560px at 14% 10%, rgba(56,118,218,0.34), transparent 62%),
+    radial-gradient(840px 560px at 86% 84%, rgba(20,184,166,0.28), transparent 62%),
+    radial-gradient(520px 420px at 54% 38%, rgba(148,179,224,0.14), transparent 64%),
+    linear-gradient(152deg, #101b30 0%, #0a111e 48%, #060b13 100%);
 }
 
-/* 材质切换：高斯磨砂 */
+/* ==================== 材质切换：高斯磨砂玻璃 (Gaussian Frosted Glass) ==================== */
 html[data-ui="studio"][data-glass="frosted"] {
-  --st-shell-blur: blur(44px) saturate(135%);
-  --st-tile-blur: blur(36px) saturate(140%);
-  --st-shell-bg: rgba(19,25,37,0.54);
-  --st-tile-bg: rgba(255,255,255,0.068);
-  --st-tile-clean-bg: rgba(52,211,153,0.115);
+  --st-shell-blur: blur(48px) saturate(135%);
+  --st-tile-blur: blur(40px) saturate(138%);
+  --st-shell-bg: linear-gradient(155deg, rgba(22,30,46,0.68) 0%, rgba(16,23,36,0.58) 100%);
+  --st-tile-bg: linear-gradient(155deg, rgba(255,255,255,0.085) 0%, rgba(255,255,255,0.045) 100%);
+  --st-tile-clean-bg: linear-gradient(155deg, rgba(45,212,191,0.15) 0%, rgba(20,184,166,0.09) 100%);
   --st-bd: rgba(255,255,255,0.11);
   --st-bd-clean: rgba(94,234,212,0.28);
-  --st-shell-shadow: 0 22px 54px rgba(0,0,0,0.44), inset 0 1px 0 rgba(255,255,255,0.16);
-  --st-tile-shadow: 0 10px 24px rgba(0,0,0,0.26), inset 0 1px 0 rgba(255,255,255,0.14);
-  --st-well: rgba(6,10,18,0.34);
-  --st-grain-op: 0.048;
+  --st-rim-grad: linear-gradient(140deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.07) 50%, rgba(255,255,255,0.12) 100%);
+  --st-rim-clean: linear-gradient(140deg, rgba(153,246,228,0.34) 0%, rgba(94,234,212,0.12) 55%, rgba(94,234,212,0.22) 100%);
+  --st-shell-shadow:
+    0 24px 58px rgba(0,0,0,0.50),
+    inset 0 1px 0 rgba(255,255,255,0.18),
+    inset 0 -1px 0 rgba(0,0,0,0.34);
+  --st-tile-shadow:
+    0 10px 24px rgba(0,0,0,0.30),
+    inset 0 1px 0 rgba(255,255,255,0.15);
+  --st-hover-sheen: rgba(255,255,255,0.08);
+  --st-well: rgba(5,9,16,0.40);
+  --st-grain-op: 0.055;
 }
 
-/* 亮色主题适配 */
-html[data-ui="studio"][data-theme="light"] {
-  --st-fg: #0f172a;
-  --st-dim: rgba(15,23,42,0.58);
-  --st-dim2: rgba(15,23,42,0.40);
-  --st-mint: #0f766e;
-  --st-shell-bg: rgba(255,255,255,0.52);
-  --st-tile-bg: rgba(255,255,255,0.46);
-  --st-tile-clean-bg: rgba(20,184,166,0.12);
-  --st-bd: rgba(255,255,255,0.75);
-  --st-bd-clean: rgba(13,148,136,0.38);
-  --st-shell-shadow: 0 18px 46px rgba(15,23,42,0.08), inset 0 1px 0 rgba(255,255,255,0.92);
-  --st-tile-shadow: 0 8px 22px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.88);
-  --st-well: rgba(15,23,42,0.05);
-  --st-sub-bg: rgba(255,255,255,0.55);
+/* ==================== 亮色液态玻璃主题 (Light Liquid Glass) ==================== */
+html[data-ui="studio"][data-st-theme="light"] {
+  --st-fg: #0c1729;
+  --st-dim: rgba(12,23,41,0.62);
+  --st-dim2: rgba(12,23,41,0.42);
+  --st-mint: #0d7a72;
+  --st-shell-bg: linear-gradient(152deg, rgba(255,255,255,0.46) 0%, rgba(255,255,255,0.22) 50%, rgba(255,255,255,0.32) 100%);
+  --st-tile-bg: linear-gradient(148deg, rgba(255,255,255,0.54) 0%, rgba(255,255,255,0.24) 52%, rgba(255,255,255,0.36) 100%);
+  --st-tile-clean-bg: linear-gradient(148deg, rgba(45,212,191,0.28) 0%, rgba(20,184,166,0.12) 52%, rgba(94,234,212,0.20) 100%);
+  --st-bd: rgba(255,255,255,0.72);
+  --st-bd-clean: rgba(13,148,136,0.42);
+  --st-rim-grad: linear-gradient(140deg, rgba(255,255,255,0.98) 0%, rgba(255,255,255,0.38) 42%, rgba(148,163,184,0.24) 72%, rgba(255,255,255,0.82) 100%);
+  --st-rim-clean: linear-gradient(140deg, rgba(255,255,255,0.95) 0%, rgba(13,148,136,0.36) 55%, rgba(255,255,255,0.78) 100%);
+  --st-shell-shadow:
+    0 22px 54px rgba(15,28,50,0.14),
+    0 2px 8px rgba(15,28,50,0.06),
+    inset 0 1.5px 0 rgba(255,255,255,0.96),
+    inset 1px 0 0 rgba(255,255,255,0.65),
+    inset 0 -1px 0 rgba(15,28,50,0.08);
+  --st-tile-shadow:
+    0 12px 28px rgba(15,28,50,0.10),
+    0 2px 6px rgba(15,28,50,0.05),
+    inset 0 1.5px 0 rgba(255,255,255,0.94),
+    inset 1px 0 0 rgba(255,255,255,0.58),
+    inset 0 -1px 0 rgba(15,28,50,0.07);
+  --st-hover-sheen: rgba(255,255,255,0.55);
+  --st-well: rgba(15,28,50,0.07);
+  --st-sub-bg: linear-gradient(160deg, rgba(255,255,255,0.52), rgba(255,255,255,0.26));
   --st-bg-grad:
-    radial-gradient(900px 520px at 16% 12%, rgba(147,197,253,0.38), transparent 65%),
-    radial-gradient(760px 540px at 84% 78%, rgba(94,234,212,0.28), transparent 66%),
-    linear-gradient(155deg, #f3f6fb 0%, #e7eef7 52%, #dde6f2 100%);
+    radial-gradient(940px 560px at 14% 10%, rgba(96,165,250,0.44), transparent 62%),
+    radial-gradient(820px 560px at 86% 84%, rgba(45,212,191,0.36), transparent 62%),
+    radial-gradient(540px 420px at 54% 40%, rgba(255,255,255,0.55), transparent 66%),
+    linear-gradient(152deg, #c6d7eb 0%, #d5e2f0 48%, #c3dbd9 100%);
 }
-html[data-ui="studio"][data-theme="light"] body {
-  background: #e7eef7;
-  color: #0f172a;
+html[data-ui="studio"][data-st-theme="light"][data-glass="frosted"] {
+  --st-shell-bg: linear-gradient(155deg, rgba(244,248,253,0.72) 0%, rgba(235,243,251,0.62) 100%);
+  --st-tile-bg: linear-gradient(155deg, rgba(255,255,255,0.68) 0%, rgba(248,251,255,0.52) 100%);
+  --st-tile-clean-bg: linear-gradient(155deg, rgba(45,212,191,0.22) 0%, rgba(20,184,166,0.14) 100%);
+  --st-grain-op: 0.04;
+}
+html[data-ui="studio"][data-st-theme="light"] body {
+  background: #cddceb;
+  color: #0c1729;
 }
 
-/* 背景层与磨砂颗粒 */
+/* ==================== 景深背景层与磨砂微粒 ==================== */
 .st-backdrop {
   position: fixed;
   inset: 0;
@@ -123,6 +168,32 @@ html[data-ui="studio"][data-theme="light"] body {
   pointer-events: none;
   background: var(--st-bg-grad);
 }
+/* 柔和雕塑光带：让 backdrop-filter 折射出真实玻璃层次，绝非廉价霓虹球 */
+.st-backdrop::before,
+.st-backdrop::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  border-radius: 50%;
+  filter: blur(72px);
+}
+.st-backdrop::before {
+  width: 58vw;
+  height: 44vh;
+  top: -10vh;
+  left: -8vw;
+  background: radial-gradient(ellipse at center, rgba(125,179,255,0.24), transparent 72%);
+  transform: rotate(-14deg);
+}
+.st-backdrop::after {
+  width: 52vw;
+  height: 46vh;
+  bottom: -12vh;
+  right: -6vw;
+  background: radial-gradient(ellipse at center, rgba(45,212,191,0.22), transparent 72%);
+  transform: rotate(12deg);
+}
+
 .st-grain {
   position: fixed;
   inset: 0;
@@ -135,15 +206,35 @@ html[data-ui="studio"][data-theme="light"] body {
   mix-blend-mode: overlay;
 }
 
+/* ==================== 液态玻璃材质基类（光学斜向高光边 + 指针微光） ==================== */
 .st-glass {
   position: relative;
   z-index: 2;
   background: var(--st-shell-bg);
   backdrop-filter: var(--st-shell-blur);
   -webkit-backdrop-filter: var(--st-shell-blur);
-  border: 1px solid var(--st-bd);
+  border: 1px solid transparent;
   box-shadow: var(--st-shell-shadow);
-  transition: backdrop-filter .35s ease, background .35s ease, border-color .3s ease, box-shadow .35s ease;
+  transition: backdrop-filter .35s ease, background .35s ease, box-shadow .35s ease;
+}
+.st-glass::before,
+.st-tile::before,
+.st-cta::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: var(--st-rim-grad);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+.st-tile.cleanable::before,
+.st-cta::before {
+  background: var(--st-rim-clean);
 }
 
 /* ==================== 顶部悬浮胶囊 Command Bar ==================== */
@@ -170,8 +261,9 @@ html[data-ui="studio"][data-theme="light"] body {
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  background: rgba(255,255,255,0.08);
+  background: rgba(255,255,255,0.10);
   border: 1px solid var(--st-bd);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.32);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -182,7 +274,8 @@ html[data-ui="studio"][data-theme="light"] body {
   height: 34px;
   border-radius: 999px;
   background: var(--st-well);
-  border: 1px solid rgba(255,255,255,0.09);
+  border: 1px solid rgba(255,255,255,0.12);
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.18);
   display: flex;
   align-items: center;
   padding: 0 12px;
@@ -213,7 +306,8 @@ html[data-ui="studio"][data-theme="light"] body {
   padding: 3px;
   border-radius: 999px;
   background: var(--st-well);
-  border: 1px solid rgba(255,255,255,0.09);
+  border: 1px solid rgba(255,255,255,0.12);
+  box-shadow: inset 0 1px 2px rgba(0,0,0,0.16);
 }
 .st-seg button {
   padding: 5px 11px;
@@ -226,19 +320,20 @@ html[data-ui="studio"][data-theme="light"] body {
   cursor: pointer;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  transition: all .2s cubic-bezier(.22,1,.36,1);
+  transition: all .22s cubic-bezier(.22,1.2,.36,1);
 }
 .st-seg button:hover { color: var(--st-fg); }
 .st-seg button.on {
-  background: rgba(255,255,255,0.14);
-  border-color: rgba(255,255,255,0.28);
+  background: linear-gradient(155deg, rgba(255,255,255,0.22), rgba(255,255,255,0.10));
+  border-color: rgba(255,255,255,0.34);
   color: var(--st-fg);
   font-weight: 600;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.16), inset 0 1px 0 rgba(255,255,255,0.26);
+  box-shadow: 0 3px 10px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.42);
 }
-html[data-ui="studio"][data-theme="light"] .st-seg button.on {
-  background: rgba(255,255,255,0.88);
-  border-color: rgba(15,23,42,0.12);
+html[data-ui="studio"][data-st-theme="light"] .st-seg button.on {
+  background: linear-gradient(155deg, rgba(255,255,255,0.92), rgba(255,255,255,0.72));
+  border-color: rgba(255,255,255,0.95);
+  box-shadow: 0 3px 10px rgba(15,28,50,0.10), inset 0 1px 0 #fff;
 }
 .st-chip {
   display: inline-flex;
@@ -249,15 +344,24 @@ html[data-ui="studio"][data-theme="light"] .st-seg button.on {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--st-fg);
-  background: rgba(255,255,255,0.09);
+  background: linear-gradient(155deg, rgba(255,255,255,0.15), rgba(255,255,255,0.06));
   border: 1px solid var(--st-bd);
+  box-shadow: 0 3px 10px rgba(0,0,0,0.16), inset 0 1px 0 rgba(255,255,255,0.34);
   cursor: pointer;
   white-space: nowrap;
-  transition: background .18s ease, border-color .18s ease;
+  transition: transform .2s cubic-bezier(.22,1.28,.36,1), background .18s ease, box-shadow .2s ease;
 }
-.st-chip:hover { background: rgba(255,255,255,0.16); }
+.st-chip:hover {
+  transform: translateY(-1px);
+  background: linear-gradient(155deg, rgba(255,255,255,0.22), rgba(255,255,255,0.11));
+}
+.st-chip:active { transform: scale(0.97); }
+html[data-ui="studio"][data-st-theme="light"] .st-chip {
+  background: linear-gradient(155deg, rgba(255,255,255,0.68), rgba(255,255,255,0.36));
+  box-shadow: 0 3px 10px rgba(15,28,50,0.08), inset 0 1px 0 rgba(255,255,255,0.95);
+}
 
-/* ==================== 主体双区（74% 主舞台 + 26% 右侧控台） ==================== */
+/* ==================== 主体双区（主舞台 + 右侧控台） ==================== */
 .st-body {
   flex: 1;
   display: grid;
@@ -301,7 +405,7 @@ html[data-ui="studio"][data-theme="light"] .st-seg button.on {
   padding: 2px 6px;
   border-radius: 6px;
 }
-.st-crumbs button:hover { color: var(--st-fg); background: rgba(255,255,255,0.08); }
+.st-crumbs button:hover { color: var(--st-fg); background: rgba(255,255,255,0.10); }
 .st-mono {
   font-family: "SF Mono", "Cascadia Code", Consolas, monospace;
   font-variant-numeric: tabular-nums;
@@ -315,6 +419,8 @@ html[data-ui="studio"][data-theme="light"] .st-seg button.on {
   width: 100%;
 }
 .st-tile {
+  --st-mx: 50%;
+  --st-my: 50%;
   position: absolute;
   border-radius: 20px;
   padding: 14px 16px;
@@ -326,34 +432,44 @@ html[data-ui="studio"][data-theme="light"] .st-seg button.on {
   background: var(--st-tile-bg);
   backdrop-filter: var(--st-tile-blur);
   -webkit-backdrop-filter: var(--st-tile-blur);
-  border: 1px solid var(--st-bd);
+  border: 1px solid transparent;
   box-shadow: var(--st-tile-shadow);
-  transition: transform .24s cubic-bezier(.22,1.18,.36,1),
-              background .22s ease, border-color .22s ease, box-shadow .24s ease;
+  transition: transform .26s cubic-bezier(.22,1.26,.36,1),
+              background .24s ease, box-shadow .26s ease;
   animation: stTileIn .34s cubic-bezier(.22,1,.36,1) both;
 }
+/* 指针随动液态微光（悬停时柔和掠过玻璃表面） */
+.st-tile::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+  background: radial-gradient(240px circle at var(--st-mx, 50%) var(--st-my, 50%), var(--st-hover-sheen), transparent 68%);
+  transition: opacity .24s ease;
+}
+.st-tile:hover::after { opacity: 1; }
 .st-tile.cleanable {
   background: var(--st-tile-clean-bg);
-  border-color: var(--st-bd-clean);
 }
 .st-tile.picked {
   box-shadow: 0 0 0 1.5px var(--st-mint), var(--st-tile-shadow);
 }
 .st-tile:hover {
-  transform: translateY(-2px);
-  background: rgba(255,255,255,0.085);
-  border-color: rgba(255,255,255,0.28);
+  transform: translateY(-2.5px) scale(1.006);
   z-index: 4;
 }
-.st-tile.cleanable:hover {
-  background: rgba(94,234,212,0.14);
-  border-color: rgba(153,246,228,0.52);
+.st-tile:active {
+  transform: scale(0.99);
 }
 .st-tile-top {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
+  position: relative;
+  z-index: 1;
 }
 .st-tile-name {
   font-weight: 600;
@@ -374,12 +490,15 @@ html[data-ui="studio"][data-theme="light"] .st-seg button.on {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   margin-top: 10px;
+  position: relative;
+  z-index: 1;
 }
 .st-tile-sub {
-  border-radius: 12px;
+  border-radius: 13px;
   padding: 8px 11px;
   background: var(--st-sub-bg);
-  border: 1px solid rgba(255,255,255,0.10);
+  border: 1px solid rgba(255,255,255,0.14);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.18);
   min-width: 0;
 }
 .st-tile-sub .n {
@@ -403,14 +522,15 @@ html[data-ui="studio"][data-theme="light"] .st-seg button.on {
   font-size: 11px;
   font-weight: 600;
   color: var(--st-mint);
-  background: rgba(94,234,212,0.12);
-  border: 1px solid rgba(153,246,228,0.34);
+  background: rgba(94,234,212,0.14);
+  border: 1px solid rgba(153,246,228,0.40);
+  box-shadow: inset 0 1px 0 rgba(204,251,241,0.34);
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
 }
 .st-clean-pill.on {
-  background: rgba(94,234,212,0.26);
+  background: rgba(94,234,212,0.28);
   border-color: var(--st-mint);
 }
 .st-dim { font-size: 11.5px; color: var(--st-dim); }
@@ -432,13 +552,13 @@ html[data-ui="studio"][data-theme="light"] .st-seg button.on {
   border-radius: 14px;
   background: var(--st-tile-bg);
   border: 1px solid var(--st-bd);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.22);
   cursor: pointer;
   transition: transform .18s ease, background .18s ease, border-color .18s ease;
 }
 .st-lrow:hover {
   transform: translateX(2px);
-  background: rgba(255,255,255,0.085);
-  border-color: rgba(255,255,255,0.26);
+  border-color: rgba(255,255,255,0.32);
 }
 .st-lrow.cleanable { background: var(--st-tile-clean-bg); border-color: var(--st-bd-clean); }
 
@@ -459,12 +579,11 @@ html[data-ui="studio"][data-theme="light"] .st-seg button.on {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  transition: transform .22s cubic-bezier(.22,1.18,.36,1), background .2s ease, border-color .2s ease;
+  transition: transform .22s cubic-bezier(.22,1.22,.36,1), background .2s ease, border-color .2s ease;
 }
 .st-an-card:hover {
   transform: translateY(-2px);
-  background: rgba(255,255,255,0.09);
-  border-color: rgba(255,255,255,0.28);
+  border-color: rgba(255,255,255,0.34);
 }
 
 /* ==================== 右侧 Bento 控台 ==================== */
@@ -492,25 +611,27 @@ html[data-ui="studio"][data-theme="light"] .st-seg button.on {
   padding: 9px 11px;
   border-radius: 13px;
   background: var(--st-well);
-  border: 1px solid rgba(255,255,255,0.07);
+  border: 1px solid rgba(255,255,255,0.09);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.10);
   font-size: 12px;
   color: var(--st-fg);
   cursor: pointer;
   width: 100%;
   text-align: left;
-  transition: all .18s ease;
+  transition: all .2s cubic-bezier(.22,1.2,.36,1);
 }
 .st-tool-row:hover {
-  background: rgba(255,255,255,0.09);
-  border-color: rgba(255,255,255,0.20);
+  background: rgba(255,255,255,0.11);
+  border-color: rgba(255,255,255,0.24);
   transform: translateX(2px);
 }
 .st-tool-ico {
   width: 26px;
   height: 26px;
   border-radius: 8px;
-  background: rgba(255,255,255,0.06);
-  border: 1px solid rgba(255,255,255,0.14);
+  background: rgba(255,255,255,0.09);
+  border: 1px solid rgba(255,255,255,0.18);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.22);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -519,6 +640,7 @@ html[data-ui="studio"][data-theme="light"] .st-seg button.on {
 }
 
 .st-cta {
+  position: relative;
   border-radius: 22px;
   padding: 15px 18px;
   display: flex;
@@ -528,21 +650,26 @@ html[data-ui="studio"][data-theme="light"] .st-seg button.on {
   text-align: left;
   color: var(--st-fg);
   cursor: pointer;
-  background: rgba(94,234,212,0.14);
+  background: linear-gradient(148deg, rgba(94,234,212,0.24) 0%, rgba(20,184,166,0.12) 55%, rgba(94,234,212,0.18) 100%);
   backdrop-filter: var(--st-shell-blur);
   -webkit-backdrop-filter: var(--st-shell-blur);
-  border: 1px solid rgba(153,246,228,0.36);
-  box-shadow: 0 16px 36px rgba(0,0,0,0.34), inset 0 1px 0 rgba(204,251,241,0.36);
-  transition: transform .22s cubic-bezier(.22,1.18,.36,1), background .22s ease, opacity .2s ease;
+  border: 1px solid transparent;
+  box-shadow:
+    0 18px 40px rgba(0,0,0,0.36),
+    inset 0 1.5px 0 rgba(204,251,241,0.48),
+    inset 0 -1px 0 rgba(0,0,0,0.22);
+  transition: transform .24s cubic-bezier(.22,1.28,.36,1), background .22s ease, opacity .2s ease;
 }
-.st-cta:hover:not(:disabled) { transform: translateY(-2px); background: rgba(94,234,212,0.20); }
+.st-cta:hover:not(:disabled) { transform: translateY(-2px) scale(1.008); }
+.st-cta:active:not(:disabled) { transform: scale(0.985); }
 .st-cta:disabled { opacity: 0.45; cursor: not-allowed; }
 .st-cta-arrow {
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: rgba(255,255,255,0.14);
-  border: 1px solid rgba(255,255,255,0.32);
+  background: linear-gradient(155deg, rgba(255,255,255,0.22), rgba(255,255,255,0.08));
+  border: 1px solid rgba(255,255,255,0.36);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.42);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -551,16 +678,17 @@ html[data-ui="studio"][data-theme="light"] .st-seg button.on {
 /* Studio 模式下弹窗与 Toast 同步玻璃质感 */
 html[data-ui="studio"] .modal,
 html[data-ui="studio"] .dlgbox {
-  background: rgba(16,22,34,0.82);
-  backdrop-filter: blur(32px) saturate(150%);
-  -webkit-backdrop-filter: blur(32px) saturate(150%);
-  border: 1px solid rgba(255,255,255,0.16);
-  box-shadow: 0 28px 70px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.22);
+  background: linear-gradient(155deg, rgba(20,28,44,0.84), rgba(12,18,30,0.80));
+  backdrop-filter: blur(36px) saturate(165%);
+  -webkit-backdrop-filter: blur(36px) saturate(165%);
+  border: 1px solid rgba(255,255,255,0.20);
+  box-shadow: 0 30px 76px rgba(0,0,0,0.58), inset 0 1.5px 0 rgba(255,255,255,0.28);
 }
-html[data-ui="studio"][data-theme="light"] .modal,
-html[data-ui="studio"][data-theme="light"] .dlgbox {
-  background: rgba(255,255,255,0.88);
-  border-color: rgba(15,23,42,0.12);
+html[data-ui="studio"][data-st-theme="light"] .modal,
+html[data-ui="studio"][data-st-theme="light"] .dlgbox {
+  background: linear-gradient(155deg, rgba(255,255,255,0.86), rgba(242,247,253,0.78));
+  border-color: rgba(255,255,255,0.92);
+  box-shadow: 0 24px 60px rgba(15,28,50,0.18), inset 0 1.5px 0 #fff;
 }
 
 /* ==================== 动效 ==================== */
