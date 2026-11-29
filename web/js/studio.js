@@ -179,12 +179,108 @@
     return rows;
   }
 
+  /* ---- 基于 Snell 折射定律 + 圆角矩形 SDF 的真实 3D 液态玻璃光学贴图生成器 ---- */
+  function genOpticalMaps(w, h, radius, bezel, nGlass) {
+    const dCv = document.createElement("canvas");
+    dCv.width = w; dCv.height = h;
+    const dCtx = dCv.getContext("2d");
+    const dImg = dCtx.createImageData(w, h);
+
+    const sCv = document.createElement("canvas");
+    sCv.width = w; sCv.height = h;
+    const sCtx = sCv.getContext("2d");
+    const sImg = sCtx.createImageData(w, h);
+
+    const hw = w / 2, hh = h / 2;
+    const bx = hw - radius, by = hh - radius;
+    const invN = 1.0 / (nGlass || 1.52);
+
+    for (let y = 0; y < h; y++) {
+      const py = y + 0.5 - hh;
+      const ay = Math.abs(py) - by;
+      for (let x = 0; x < w; x++) {
+        const px = x + 0.5 - hw;
+        const ax = Math.abs(px) - bx;
+        const qx = Math.max(ax, 0), qy = Math.max(ay, 0);
+        const outD = Math.hypot(qx, qy);
+        const inD = Math.min(Math.max(ax, ay), 0);
+        const sdf = outD + inD - radius; // <= 0 inside rounded rect
+        const distFromEdge = -sdf;
+        const idx = (y * w + x) * 4;
+
+        let dx = 0, dy = 0, spec = 0;
+        if (distFromEdge >= 0 && distFromEdge < bezel) {
+          // 计算指向边缘的单位法线 (nx, ny)
+          let nx = 0, ny = 0;
+          if (outD > 1e-4) {
+            nx = (qx / outD) * (px < 0 ? -1 : 1);
+            ny = (qy / outD) * (py < 0 ? -1 : 1);
+          } else if (ax > ay) {
+            nx = px < 0 ? -1 : 1;
+          } else {
+            ny = py < 0 ? -1 : 1;
+          }
+          // 凸面超椭圆玻璃剖面 f(t) = (1 - (1 - t)^4)^(1/4) -> 物理折射斜率（外沿 2.5px 平滑归零防越界蓝边）
+          const t = Math.max(0, Math.min(1, distFromEdge / bezel));
+          const edgeFade = Math.min(1, distFromEdge / 2.8);
+          const u = 1 - t;
+          const u3 = u * u * u;
+          const slope = u3 / Math.pow(Math.max(0.02, 1 - u3 * u), 0.75);
+          const angle = Math.atan(Math.min(4.2, slope * 1.35));
+          const sinR = Math.sin(angle) * invN;
+          const deflect = Math.sin(angle - Math.asin(Math.min(0.99, sinR)));
+          const mag = Math.min(1, deflect * 1.9) * edgeFade;
+          dx = -nx * mag;
+          dy = -ny * mag;
+
+          // 135° 主高光 + 对角微弱二次反光（真实厚玻璃边缘菲涅尔高光）
+          const rim = Math.pow(1 - t, 1.85) * edgeFade;
+          const dot1 = Math.max(0, -(nx * 0.72 + ny * 0.70));
+          const dot2 = Math.max(0, (nx * 0.65 + ny * 0.76)) * 0.45;
+          spec = Math.min(1, rim * (0.12 + Math.pow(dot1, 1.5) * 0.88 + Math.pow(dot2, 1.6) * 0.55));
+        }
+
+        dImg.data[idx] = Math.max(0, Math.min(255, Math.round(128 + dx * 127)));
+        dImg.data[idx + 1] = Math.max(0, Math.min(255, Math.round(128 + dy * 127)));
+        dImg.data[idx + 2] = 128;
+        dImg.data[idx + 3] = 255;
+
+        const sv = Math.round(spec * 255);
+        sImg.data[idx] = 255;
+        sImg.data[idx + 1] = 255;
+        sImg.data[idx + 2] = 255;
+        sImg.data[idx + 3] = sv;
+      }
+    }
+    dCtx.putImageData(dImg, 0, 0);
+    sCtx.putImageData(sImg, 0, 0);
+    return { disp: dCv.toDataURL("image/png"), spec: sCv.toDataURL("image/png") };
+  }
+
+  function buildLiquidSvg() {
+    const card = genOpticalMaps(256, 256, 26, 30, 1.52);
+    const pill = genOpticalMaps(384, 64, 30, 18, 1.50);
+    const mkFilter = (id, maps, scale) => `
+      <filter id="${id}" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
+        <feGaussianBlur in="SourceGraphic" stdDeviation="2.0" edgeMode="duplicate" result="blurBg"/>
+        <feImage href="${maps.disp}" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="dMap"/>
+        <feDisplacementMap in="blurBg" in2="dMap" scale="${scale}" xChannelSelector="R" yChannelSelector="G" result="refract"/>
+        <feImage href="${maps.spec}" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="sMap"/>
+        <feBlend in="refract" in2="sMap" mode="screen"/>
+      </filter>`;
+    return `<svg id="stLiquidSvg" aria-hidden="true" style="position:fixed;width:0;height:0;pointer-events:none;overflow:hidden"><defs>
+      ${mkFilter("stLiquidCard", card, 28)}
+      ${mkFilter("stLiquidPill", pill, 20)}
+    </defs></svg>`;
+  }
+
   function ensureMounted() {
     if (_mounted) return;
     const root = $("studioRoot");
     if (!root) return;
     _mounted = true;
     root.innerHTML = `
+      ${buildLiquidSvg()}
       <div class="st-backdrop" id="stBackdrop"></div>
       <div class="st-grain"></div>
       <input type="file" id="stBgFile" accept="image/*" style="display:none">
