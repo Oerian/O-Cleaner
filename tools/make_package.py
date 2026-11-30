@@ -89,10 +89,8 @@ INCLUDE = [
     "packs/explanations.json",
     "web/index.html",
     "web/styles.css",
-    "web/css/studio.css",
     "web/js/i18n.js",
     "web/app.js",
-    "web/js/studio.js",
     "web/icon.ico",
     "tools/selftest.py",
     "tools/lint_rules.py",
@@ -176,12 +174,6 @@ def build_zip(out_path: Path, ver: str) -> None:
     if (ROOT / "web" / "js").is_dir():
         for _p in sorted((ROOT / "web" / "js").glob("*.js")):
             _rel = f"web/js/{_p.name}"
-            if _rel not in INCLUDE:
-                fail(f"清单缺漏：{_rel} 在源码树中但不在 INCLUDE "
-                     f"（请登记后重新打包）")
-    if (ROOT / "web" / "css").is_dir():
-        for _p in sorted((ROOT / "web" / "css").glob("*.css")):
-            _rel = f"web/css/{_p.name}"
             if _rel not in INCLUDE:
                 fail(f"清单缺漏：{_rel} 在源码树中但不在 INCLUDE "
                      f"（请登记后重新打包）")

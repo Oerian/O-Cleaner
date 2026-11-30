@@ -19,9 +19,6 @@ styles = re.findall(r"<style[^>]*>(.*?)</style>", h, re.S)
 scripts = re.findall(r"<script[^>]*>(.*?)</script>", h, re.S)
 if (ROOT / "web" / "styles.css").is_file():
     styles.append((ROOT / "web" / "styles.css").read_text(encoding="utf-8"))
-if (ROOT / "web" / "css").is_dir():
-    for css_p in sorted((ROOT / "web" / "css").glob("*.css")):
-        styles.append(css_p.read_text(encoding="utf-8"))
 for js_p in sorted((ROOT / "web" / "js").glob("*.js")):
     scripts.append(js_p.read_text(encoding="utf-8"))
 if (ROOT / "web" / "app.js").is_file():

@@ -5383,8 +5383,6 @@ def phase4_repo() -> None:
 
     css_f = HERE / "web" / "styles.css"
 
-    css_parts = sorted((HERE / "web" / "css").glob("*.css")) if (HERE / "web" / "css").is_dir() else []
-
     js_f = HERE / "web" / "app.js"
 
     js_parts = sorted((HERE / "web" / "js").glob("*.js")) if (HERE / "web" / "js").is_dir() else []
@@ -5393,9 +5391,7 @@ def phase4_repo() -> None:
 
     m_sc = _re.search(r"<script>(.*?)</script>", html, _re.DOTALL)
 
-    st_files = [*([css_f] if css_f.exists() else []), *css_parts]
-
-    st = "\n".join(p.read_text(encoding="utf-8") for p in st_files) if st_files else (m_st.group(1) if m_st else "")
+    st = css_f.read_text(encoding="utf-8") if css_f.exists() else (m_st.group(1) if m_st else "")
 
     sc_files = [*js_parts, *([js_f] if js_f.exists() else [])]
 

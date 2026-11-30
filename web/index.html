@@ -15,17 +15,9 @@
       (t === "system" && window.matchMedia &&
        matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
-    try {
-      if (localStorage.getItem("oc-ui-mode") === "studio") {
-        document.documentElement.dataset.ui = "studio";
-        document.documentElement.dataset.glass = localStorage.getItem("oc-glass-mat") === "frosted" ? "frosted" : "clear";
-        document.documentElement.dataset.stTheme = localStorage.getItem("oc-st-theme") === "dark" ? "dark" : "light";
-      }
-    } catch (e) {}
   })();
 </script>
 <link rel="stylesheet" href="/styles.css">
-<link rel="stylesheet" href="/css/studio.css">
 </head>
 <body>
 
@@ -41,7 +33,6 @@
       <button data-v="steam" data-i18n="nav.steam">游戏占用概览</button>
       <button data-v="analysis" data-i18n="nav.an">分析中心</button>
     </nav>
-    <button type="button" class="ui-mode-btn" id="btnUiMode" data-i18n="st.studioBtn" data-i18n-title="st.studioTitle" title="切换玻璃质感 Studio 视图">Studio 视图</button>
     <div class="themeseg" id="themeSeg" role="group" aria-label="界面主题" data-i18n-title="theme.aria">
       <button data-t="light" data-i18n="theme.light" data-i18n-title="theme.light.title">亮</button>
       <button data-t="dark" data-i18n="theme.dark" data-i18n-title="theme.dark.title">暗</button>
@@ -582,13 +573,11 @@
   </div>
 </footer>
 
-<div id="studioRoot"></div>
 <div class="toast" id="toast"></div>
 <div class="mask" id="mask"><div class="modal" id="modal" role="dialog" aria-modal="true"></div></div>
 <div class="dlgmask" id="dlgMask"><div class="dlgbox" id="dlgBox" role="dialog" aria-modal="true" aria-labelledby="dlgTitle"></div></div>
 
 <script src="/js/i18n.js"></script>
 <script src="/app.js"></script>
-<script src="/js/studio.js"></script>
 </body>
 </html>
