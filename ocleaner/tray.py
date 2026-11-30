@@ -62,8 +62,46 @@ def _calc_app_window_rect() -> tuple[int, int, int, int]:
     return x, y, w, h
 
 
+def focus_existing_window(title_prefix: str = "O-Cleaner") -> bool:
+    """若已有 O-Cleaner 界面窗口（含最小化状态），直接还原并置前，避免重复弹窗。"""
+    if os.name != "nt":
+        return False
+    try:
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        found: list[int] = []
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _cb(hwnd, _lp):
+            if not user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
+                return True
+            buf = ctypes.create_unicode_buffer(256)
+            if user32.GetWindowTextW(hwnd, buf, 256) > 0:
+                title = buf.value
+                if title.startswith(title_prefix):
+                    cls = ctypes.create_unicode_buffer(128)
+                    user32.GetClassNameW(hwnd, cls, 128)
+                    if cls.value not in {"OCleanerTray", "ConsoleWindowClass"}:
+                        found.append(hwnd)
+                        return False
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(_cb), 0)
+        if not found:
+            return False
+        hwnd = found[0]
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _open_app_window(url: str) -> None:
-    """Edge/Chrome `--app` 无边框窗口，找不到浏览器时回退系统默认浏览器。"""
+    """Edge/Chrome `--app` 无边框窗口；已有实例窗口时直接置前聚焦。"""
+    if focus_existing_window():
+        return
     x, y, w, h = _calc_app_window_rect()
     prof_dir = str(_core.RUNTIME_DIR / "app-profile")
     try:
@@ -153,7 +191,8 @@ def _tray_worker(url: str) -> None:
         def _wndproc(hwnd, msg, wparam, lparam):
             if msg == WM_USER_TRAY:
                 if lparam == 0x0203:
-                    webbrowser.open(url)
+                    if not focus_existing_window():
+                        _open_app_window(url)
                 elif lparam == 0x0205:
                     user32.SetForegroundWindow(hwnd)
                     hmenu = user32.CreatePopupMenu()
@@ -168,7 +207,8 @@ def _tray_worker(url: str) -> None:
                     user32.PostMessageW(hwnd, 0, 0, 0)
                     user32.DestroyMenu(hmenu)
                     if cmd_id == IDM_OPEN:
-                        webbrowser.open(url)
+                        if not focus_existing_window():
+                            _open_app_window(url)
                     elif cmd_id == IDM_CLEAN:
                         import threading as _t
                         sys_drv = (os.environ.get("SystemDrive") or "C:").rstrip(":\\/")
@@ -184,7 +224,8 @@ def _tray_worker(url: str) -> None:
                         user32.PostQuitMessage(0)
             elif msg == 0x0111:
                 if wparam & 0xFFFF == IDM_OPEN:
-                    webbrowser.open(url)
+                    if not focus_existing_window():
+                        _open_app_window(url)
                 elif wparam & 0xFFFF == IDM_CLEAN:
                     import threading as _t
                     _t.Thread(target=_core.run_auto_clean, args=("C",),

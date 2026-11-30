@@ -213,7 +213,8 @@ from ocleaner.locks import (  # noqa: F401 re-export
     _pid_process_name, find_lock_holders, probe_locked, stop_lock_processes,
 )
 from ocleaner.tray import (  # noqa: F401 re-export
-    _calc_app_window_rect, _open_app_window, _tray_worker, pick_port,
+    _calc_app_window_rect, _open_app_window, _tray_worker,
+    focus_existing_window, pick_port,
 )
 
 
@@ -4721,6 +4722,17 @@ def main() -> None:
         return
 
     preferred = args.port or int(dcfg.get("app", {}).get("port", 8770))
+    # 单实例守护：若默认端口已有 O-Cleaner 在运行，直接唤起/聚焦原窗口，不再多开第二个窗口
+    if not args.port and args.wait_free == 0 and not args.no_browser and not getattr(args, "tray", False):
+        try:
+            import urllib.request as _ureq
+            with _ureq.urlopen(f"http://127.0.0.1:{preferred}/__oc__/state", timeout=0.6) as resp:
+                if resp.status == 200:
+                    if not focus_existing_window():
+                        _open_app_window(f"http://127.0.0.1:{preferred}/")
+                    return
+        except Exception:
+            pass
     # 一键提权重启：老实例延迟退出让位，新实例在这里等端口真正空出来
     # （最多 --wait-free 秒；等不到就照常顺延，不让启动卡死）。
     if args.wait_free > 0:

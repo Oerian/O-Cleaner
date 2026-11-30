@@ -301,26 +301,21 @@ function renderGuide() {
   // 「运行环境」检查项已删：能打开这个面板本身就说明服务在跑，恒绿勾不携带信息
   const rows = [
     { ok: admin, t: t("gd.admin","管理员权限"),
-      d: admin ? t("gd.adminOk","已具备，可统计回收站与 Windows\\Temp")
-               : t("gd.adminNo","未具备。回收站、Windows\\Temp 会显示「需要管理员权限」，可点顶部「一键提权重启」或右键 O-Cleaner.exe → 以管理员身份运行") },
-    { ok: !!STATE.data_dir, t: t("gd.dataDir","数据存档目录"), d: (STATE.data_dir || t("gd.unknown","（未知）"))
+      d: admin ? t("gd.adminOk","已具备")
+               : t("gd.adminNo","未具备（系统目录需管理员）") },
+    { ok: !!STATE.data_dir, t: t("gd.dataDir","数据目录"), d: (STATE.data_dir || t("gd.unknown","（未知）"))
         + (STATE.data_dir_redirected
-           ? t("gd.redirected","（已重定向到这里）")
-           : t("gd.dataDirNote","（默认跟程序同目录：历史记录与配置都在其中，整个文件夹拷走即完成数据迁移，U 盘携带同理）")) },
-    { ok: STATE.data_dir_writable !== false, t: t("gd.dataWrite","数据目录可写"),
+           ? t("gd.redirected","（已重定向）") : "") },
+    { ok: STATE.data_dir_writable !== false, t: t("gd.dataWrite","目录可写"),
       d: STATE.data_dir_writable !== false
-         ? t("gd.dataWriteOk","实测可写，历史记录与配置能正常保存")
-         : t("gd.dataWriteNo","实测不可写！历史记录与配置将无法保存。请把整个程序移到可写目录（不要放在 Program Files 这类受保护位置），或以管理员身份运行") },
+         ? t("gd.dataWriteOk","正常")
+         : t("gd.dataWriteNo","不可写，请移到非受保护目录或以管理员运行") },
   ];
   const wzTxt = w.found
     ? `<b class="ok">${t("gd.ready","已就绪")}</b>${w.version ? " · v" + esc(w.version) : ""}
-       ${w.portable ? `<span class="vbadge clean">${t("gd.bundled","本目录自带")}</span>`
-                    : `<span class="vbadge unk">${t("gd.sysInstalled","系统已安装")}</span>`}
-       <div class="gd">${t("gd.mftFast","全盘扫描走 MFT，比逐目录递归快。")}
-         ${w.portable ? t("gd.portableNote","这个副本在 O-Cleaner 文件夹里，拷到别的电脑能直接用。")
-                      : ""}</div>`
-    : `<b class="warn">${t("gd.notInstalled","未安装")}</b>
-       <div class="gd">${t("gd.withoutNote","没有它也能用，只是全盘扫描要逐目录递归，耗时明显更长。")}</div>`;
+       ${w.portable ? `<span class="vbadge clean">${t("gd.bundled","便携版")}</span>`
+                    : `<span class="vbadge unk">${t("gd.sysInstalled","已安装")}</span>`}`
+    : `<b class="warn">${t("gd.notInstalled","未安装")}</b>`;
   // 许可说明 details 的展开状态跨重渲染保留（照 CUM_SUB_OPEN 模式）：
   // 每次清理完成后 loadState 都会重绘此面板，不保存的话用户展开就丢
   const _lic = $("guide").querySelector("details.sub");
@@ -1723,10 +1718,6 @@ function renderSteamPage() {
           anyMeasured ? ` · ${t("st.orphanTotal","（合计 {v}）").replace("{v}", fmt(totalSum))}` : ""}</span>
         <span class="ohint">${t("st.orphanExpand","点击展开 · 勾选后可批量删除")}</span>`;
       $("stOrphanBody").innerHTML = `
-      <div class="warnpane warm">
-        ${t("st.orphanNoteSteam","这通常是卸载不干净留下的残留，是最值得回收的一类空间。")}
-        <b>${t("st.orphanCheck","删前请先确认里面没有你想留的东西")}</b> —— ${t("st.orphanSavesMaybe","有些游戏的存档或 MOD 可能在这里。")}
-      </div>
       <div class="orowbar">
         <button class="tiny ghost" id="stOrphanAll">${t("btn.all","全选")}</button>
         <button class="tiny ghost" id="stOrphanNone">${t("btn.none","全不选")}</button>
@@ -2567,7 +2558,7 @@ function showCleanResult(e, stats, t0, title) {
         let defPurge = false;
         try { defPurge = localStorage.getItem("oc_purge_bin_default") === "1"; } catch (_) {}
         return `
-      <div class="warnpane" style="margin:-2px 0 10px;display:flex;flex-direction:column;gap:8px">
+      <div class="dconf" style="margin:-2px 0 10px;display:flex;flex-direction:column;gap:8px">
         <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
           <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;font-weight:600;color:var(--fg)">
             <input type="checkbox" id="chkPurgeBin" ${defPurge ? "checked" : ""}>
@@ -4170,9 +4161,6 @@ async function editOverride(node) {
                  ${cur.excluded === true ? "checked" : ""}>
           <span style="font-size:12.5px;color:var(--dim)">${t("ov2.excludeHint","从清理清单里移除此目录（占用排行里仍可见，带「已排除」标记）。随时可回到这里取消。")}</span>
         </label></div>
-      <div class="dconf" style="margin-top:8px">
-        ${t("ov2.riskNote","注意：把高风险项改成「可清理」不会降低它的风险等级，清理时仍按高风险处理（默认删进回收站）。")}
-      </div>
     </div>
     <div class="mfoot">
       <button id="ovReset" class="ghost">${t("ov.resetBtn","恢复默认")}</button>
@@ -4321,27 +4309,15 @@ function confirmDeleteGame(it, plat) {
   const platName = plat === "steam" ? "Steam"
                  : (plat === "epic" ? "Epic Games" : "GOG");
   const head = t("dg.head","删除游戏");
-  // 高频用户可以勾「不再显示长说明」（存 localStorage）：之后只保留
-  // 名称/体积/路径与确认按钮；随时可用「恢复完整提示」还原。
-  const compact = riskCompact();
   $("modal").innerHTML = `
-    <h2>${head} —— ${esc(platName)} · ${t("dg.irreversible","执行后无法恢复")}</h2>
+    <h2>${head} —— ${esc(platName)}</h2>
     <div class="mbody">
-      ${compact ? "" : `<div class="warnpane"><b>${t("dg.permanent","将永久删除整个目录")}</b>：${t("dg.gameWhat","游戏本体，以及放在这个目录里的存档、配置和 Mod")}。
-        ${t("dg.savesSafe","多数游戏把存档存在")} <code>${t("dg.savesWhere","文档\\My Games")}</code>、
-        <code>AppData</code> ${t("dg.savesSafe2","或平台云存档里，不受影响 —— 但删之前请确认")}
-        ${t("dg.savesSafe3","这个目录里没有你想保留的东西")}。</div>`}
       <dl class="dfacts">
         <dt>${t("dg.itemGame","游戏")}</dt><dd><b>${esc(it.display_name || it.name)}</b></dd>
         <dt>${t("det.usage","占用")}</dt><dd>${fmt(it.size)}</dd>
         <dt>${t("dg.location","位置")}</dt><dd class="mono" style="word-break:break-all">${esc(it.path)}</dd>
       </dl>
-      ${compact ? `<div style="margin-top:8px"><button class="tiny ghost" id="dgRiskRestore">${t("dg.riskRestore","恢复完整提示")}</button></div>`
-      : `<div id="saveScan" style="margin-top:10px;color:var(--dim);font-size:12.5px">${t("dg.scanningSaves","正在查找本地存档…")}</div>
-      <div class="dadv no"><b>${t("dg.saferWay","更稳妥的做法")}</b><br>${t("dg.uninstallAdvice","在 {plat} 客户端里卸载，它会同时清掉库记录，不留残留；直接删目录也能释放空间，之后客户端里会显示「未安装」，想再玩重新下载即可。").replace("{plat}", esc(platName))}</div>
-      <label style="display:flex;gap:7px;align-items:center;margin-top:9px;color:var(--dim2);font-size:12px;cursor:pointer">
-        <input type="checkbox" id="dgRiskRemember" style="accent-color:var(--accent)">
-        ${t("dg.riskRemember","已了解风险，以后不再显示长说明")}</label>`}
+      <div id="saveScan" style="margin-top:10px;color:var(--dim);font-size:12px"></div>
       <div id="delGameMsg" style="color:var(--dim);font-size:12px;margin-top:9px"></div>
     </div>
     <div class="mfoot">
@@ -4351,32 +4327,23 @@ function confirmDeleteGame(it, plat) {
     </div>`;
   $("mask").classList.add("on");
   $("dgCancel").addEventListener("click", closeModal);
-  const rst = $("dgRiskRestore");
-  if (rst) rst.addEventListener("click", () => { setRiskCompact(false); confirmDeleteGame(it, plat); });
-  // 异步查本地存档：只读、启发式（按安装目录名 / AppID 匹配），所以按「疑似」对待
-  if (!compact) fetch(`${API}/__oc__/game-saves`, {
+  fetch(`${API}/__oc__/game-saves`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path: it.path, appid: it.appid || "" })
   }).then(r => r.json()).then(d => {
     const box = $("saveScan");
-    if (!box) return;                       // 弹窗可能已被关掉
-    if (d.error || !d.count) {
-      box.innerHTML = `<span style="color:var(--dim2)">${t("dg.noSaves",
-        "未在「文档\\My Games」「AppData」等常见位置发现与它同名的本地存档（不代表平台云存档里也没有）。")}</span>`;
-      return;
-    }
-    box.innerHTML = `<div class="warnpane" style="margin-top:6px"><b>${t("dg.savesFound",
-      "发现 {n} 处疑似本地存档 —— 删除游戏不会动它们（都在安装目录之外），想彻底清就先备份：").replace("{n}", d.count)}</b><ul>${
+    if (!box || d.error || !d.count) return;
+    box.innerHTML = `<div class="hint" style="margin-top:6px"><b>${t("dg.savesFound",
+      "检测到 {n} 处疑似本地存档（删除游戏不会移除）：").replace("{n}", d.count)}</b><ul>${
       d.saves.map(s => `<li><span class="mono" style="word-break:break-all">${esc(s.path)}</span>
         <span style="color:var(--dim2)">（${esc(s.where)} · ${t("dg.savesApprox","约")} ${esc(s.size_h)}）</span></li>`).join("")
     }</ul></div>`;
-  }).catch(() => { const box = $("saveScan"); if (box) box.textContent = ""; });
+  }).catch(() => {});
   $("dgGo").addEventListener("click", async () => {
     const btn = $("dgGo"), msg = $("delGameMsg");
     if (!btn || !msg) return;
-    if ($("dgRiskRemember")?.checked) setRiskCompact(true);
     btn.disabled = true; btn.textContent = t("dg.deleting","正在删除…");
-    msg.textContent = t("dg.deletingLong","正在删除整个目录，大目录可能要几十秒…");
+    msg.textContent = t("dg.deletingLong","正在删除目录…");
     try {
       const r = await apiJSON(`${API}/__oc__/clean-game`, {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -4553,8 +4520,7 @@ async function showPartition(it) {
         <div class="dsize">${fmt(it.size)}</div>
       </div>
       <div class="dpath">${esc(it.path)}</div>
-      <div class="dsec" id="pBody">${t("part.analyzing","正在分析这个目录里的子项…（大目录可能要几秒到几十秒）")}</div>
-      <div class="dconf">${t("part.privacy","只会读取子项的名字与体积，不读取任何文件内容，也不修改任何东西。")}</div>
+      <div class="dsec" id="pBody">${t("part.analyzing","正在分析目录子项…")}</div>
     </div>
     <div class="mfoot"><div class="left">${t("det.noDel","本工具不会删除此项")}</div>${foot}</div>`;
   $("mask").classList.add("on");
@@ -5256,8 +5222,8 @@ async function openSysSlim() {
       <div style="color:var(--dim);font-size:12.5px;margin-bottom:12px;line-height:1.6">
         ${esc(t("slim.intro", "以下操作均调用 Windows 官方内置维护命令执行，绝不直接强删系统保护文件；执行前需具备管理员权限。"))}
       </div>
-      ${!adm ? `<div class="warnpane warm" style="margin-bottom:12px;font-size:12.5px">
-        ${esc(t("slim.needAdm", "当前为普通权限，请先点击顶部「一键提权重启」后再执行瘦身操作。"))}</div>` : ""}
+      ${!adm ? `<div class="hint" style="margin-bottom:10px">
+        ${esc(t("slim.needAdm", "当前为普通权限，请先点击顶部「一键提权重启」后再执行。"))}</div>` : ""}
       <div class="rule" style="margin-bottom:10px">
         <div class="rh"><span class="rn">${esc(t("slim.dismTitle", "WinSxS 组件存储清理（DISM）"))}</span>
           <span class="badge b-cat">StartComponentCleanup</span></div>
@@ -6032,7 +5998,7 @@ async function checkOrphanBanner() {
     if (!orphans.length || view === "steam") return;
     const total = orphans.reduce((a, o) => a + (o.size || 0), 0);
     $("orphanwarnTxt").textContent = t("ow.head",
-      "发现 {n} 个游戏卸载残留目录（合计 {v}）—— 这是最值得回收的一类空间。")
+      "发现 {n} 个游戏卸载残留目录（合计 {v}）")
       .replace("{n}", orphans.length).replace("{v}", fmt(total));
     $("btnOrphanGo").textContent = t("ow.go", "去处理");
     $("orphanwarn").style.display = "";

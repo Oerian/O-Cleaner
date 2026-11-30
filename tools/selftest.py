@@ -3562,11 +3562,11 @@ def phase3_http() -> None:
 
               and 'id="cphPick"' in html and 'id="cphReset"' in html)
 
-        check("删除确认支持风险提示记忆（不再显示长说明）",
+        check("删除确认界面已精简冗余长说明（保留本地存档检测）",
 
-              "riskCompact" in html and "dgRiskRemember" in html
+              'id="dgGo"' in html and 'id="saveScan"' in html
 
-              and "dgRiskRestore" in html and 'localStorage.setItem(RISK_KEY, "1")' in html)
+              and "dgRiskRemember" not in html)
 
         # 磁盘趋势：快照落盘（每天每盘一条）+ 端点 + 前端 canvas 折线
 
