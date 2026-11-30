@@ -7,10 +7,22 @@
   const MAT_KEY = "oc-glass-mat";
   const ST_THEME_KEY = "oc-st-theme";
   const ST_BG_KEY = "oc-st-bg";
-  let stTab = "treemap";   // treemap | list | games | analysis
+  const ST_SUBS_KEY = "oc-st-subs";
+  let stTab = "treemap";   // treemap | games | analysis
   let stQuery = "";
+  let stShowSubs = true;
+  let stShowAll = false;
   let _mounted = false;
   let _ro = null;
+
+  try { stShowSubs = localStorage.getItem(ST_SUBS_KEY) !== "0"; } catch (_) {}
+
+  function openStudioModal(fn) {
+    const m = $("modal"), mask = $("mask");
+    if (m && mask && m.parentElement !== mask) mask.appendChild(m);
+    if (mask) mask.classList.add("on");
+    if (typeof fn === "function") fn();
+  }
 
   function isStudio() {
     return document.documentElement.dataset.ui === "studio";
@@ -30,11 +42,15 @@
 
   function applyStBg(dataUrl) {
     const bd = $("stBackdrop");
-    if (!bd) return;
+    const clr = $("stBgClearBtn");
     if (dataUrl) {
-      bd.style.backgroundImage = `url("${dataUrl.replace(/"/g, "")}")`;
+      if (bd) bd.style.backgroundImage = `url("${dataUrl.replace(/"/g, "")}")`;
+      document.documentElement.dataset.stHasBg = "1";
+      if (clr) clr.style.display = "inline-flex";
     } else {
-      bd.style.backgroundImage = "";
+      if (bd) bd.style.backgroundImage = "";
+      delete document.documentElement.dataset.stHasBg;
+      if (clr) clr.style.display = "none";
     }
   }
 
@@ -312,6 +328,7 @@
             <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>
           </svg>
         </button>
+        <button type="button" class="st-chip" id="stBgClearBtn" style="display:none" title="${esc(t("st.bgClear", "恢复默认白底"))}">✕ ${esc(t("st.bgClear", "白底"))}</button>
         <button type="button" class="st-chip" id="stThemeBtn" title="${esc(t("st.themeToggle", "切换深色 / 浅色主题"))}" aria-label="${esc(t("st.themeToggle", "切换深色 / 浅色主题"))}">
           <span id="stThemeIco" style="display:inline-flex;align-items:center"></span>
         </button>
@@ -322,11 +339,13 @@
         <div class="st-glass st-stage" id="stStage">
           <div class="st-stage-head">
             <div class="st-crumbs" id="stCrumbs"></div>
-            <div class="st-seg" id="stViewTabs">
-              <button type="button" data-st="treemap" class="on">${esc(t("st.tabArea", "面积"))}</button>
-              <button type="button" data-st="list">${esc(t("st.tabList", "列表"))}</button>
-              <button type="button" data-st="games">${esc(t("st.tabGames", "游戏"))}</button>
-              <button type="button" data-st="analysis">${esc(t("st.tabAnalysis", "分析"))}</button>
+            <div style="display:flex;align-items:center;gap:8px">
+              <button type="button" class="st-chip" id="stSubToggle">${esc(stShowSubs ? t("st.subOn", "含子项") : t("st.subOff", "仅大项"))}</button>
+              <div class="st-seg" id="stViewTabs">
+                <button type="button" data-st="treemap" class="on">${esc(t("st.tabArea", "面积"))}</button>
+                <button type="button" data-st="games">${esc(t("st.tabGames", "游戏"))}</button>
+                <button type="button" data-st="analysis">${esc(t("st.tabAnalysis", "分析"))}</button>
+              </div>
             </div>
           </div>
           <div id="stMain" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>
@@ -378,10 +397,17 @@
     loadStBg();
     $("stMatBtn").addEventListener("click", () => setGlassMat(getGlassMat() === "clear" ? "frosted" : "clear"));
     $("stBgBtn").addEventListener("click", () => { const f = $("stBgFile"); if (f) f.click(); });
-    $("stBgBtn").addEventListener("contextmenu", ev => {
-      ev.preventDefault();
+    const resetBg = () => {
       try { localStorage.removeItem(ST_BG_KEY); } catch (_) {}
       applyStBg("");
+    };
+    $("stBgBtn").addEventListener("contextmenu", ev => { ev.preventDefault(); resetBg(); });
+    $("stBgClearBtn").addEventListener("click", resetBg);
+    $("stSubToggle").addEventListener("click", () => {
+      stShowSubs = !stShowSubs;
+      try { localStorage.setItem(ST_SUBS_KEY, stShowSubs ? "1" : "0"); } catch (_) {}
+      $("stSubToggle").textContent = stShowSubs ? t("st.subOn", "含子项") : t("st.subOff", "仅大项");
+      if (stTab === "treemap") renderTreemap();
     });
     $("stBgFile").addEventListener("change", ev => {
       const file = ev.target.files && ev.target.files[0];
@@ -439,10 +465,10 @@
           loadSteam().then(() => { if (isStudio()) renderStudioMain(); }).catch(() => {});
         }
         renderStudioMain();
-      } else if (k === "slim" && typeof openSysSlim === "function") openSysSlim();
-      else if (k === "junction" && typeof openJunctionMove === "function") openJunctionMove();
-      else if (k === "dup" && typeof openDupFiles === "function") openDupFiles();
-      else if (k === "appclean" && typeof openAppClean === "function") openAppClean();
+      } else if (k === "slim" && typeof openSysSlim === "function") openStudioModal(openSysSlim);
+      else if (k === "junction" && typeof openJunctionMove === "function") openStudioModal(openJunctionMove);
+      else if (k === "dup" && typeof openDupFiles === "function") openStudioModal(openDupFiles);
+      else if (k === "appclean" && typeof openAppClean === "function") openStudioModal(openAppClean);
     }));
     $("stCtaBtn").addEventListener("click", () => {
       const realBtn = $("btnClean");
@@ -589,7 +615,7 @@
     const box = $("stTreemap");
     const W = Math.max(320, box.clientWidth || 720);
     const H = Math.max(440, box.clientHeight || 480);
-    const maxTiles = W >= 820 ? 9 : 7;
+    const maxTiles = stShowAll ? 24 : (W >= 820 ? 9 : 7);
     const rows = allRows.length > maxTiles + 1
       ? [
           ...allRows.slice(0, maxTiles),
@@ -647,7 +673,7 @@
 
       let bodyHtml = "";
       if (it.cleanable) {
-        const subKids = med && allKids.length ? allKids.slice(0, 2) : [];
+        const subKids = stShowSubs && med && allKids.length ? allKids.slice(0, 2) : [];
         bodyHtml = `
           <div style="position:relative;z-index:1">
             <div class="st-tile-name" style="font-size:${med ? "15px" : "13px"}">${esc(label)}</div>
@@ -657,7 +683,7 @@
                 ${subKids.map(k => `<div class="st-sub-line"><span class="n">${esc(k.name)}</span><span class="s st-mono">${esc(fmt(k.size || 0))}</span></div>`).join("")}
               </div>` : ""}
           </div>`;
-      } else if (!it._other && xl && allKids.length) {
+      } else if (stShowSubs && !it._other && xl && allKids.length) {
         const maxK = Math.max(1, it.size || 1);
         const showKids = allKids.slice(0, 6);
         bodyHtml = `
@@ -671,7 +697,7 @@
               </div>`;
             }).join("")}
           </div>`;
-      } else if (!it._other && med && allKids.length) {
+      } else if (stShowSubs && !it._other && med && allKids.length) {
         const showKids = allKids.slice(0, rh >= 210 ? 3 : 2);
         bodyHtml = `
           <div class="st-tile-sublist">
@@ -707,53 +733,24 @@
       el.addEventListener("click", ev => {
         if (ev.target.closest("[data-pick]")) return;
         if (it._other) {
-          stTab = "list";
-          document.querySelectorAll("#stViewTabs button").forEach(x => x.classList.toggle("on", x.dataset.st === "list"));
-          syncStudio();
+          stShowAll = !stShowAll;
+          renderTreemap();
           return;
         }
         if (ev.ctrlKey || ev.metaKey) { toggleRowPick(it); return; }
         if (it.type === "dir" && it.can_drill) {
+          stShowAll = false;
           fsDrill(it).then(() => syncStudio());
         } else if (typeof showDetail === "function") {
-          showDetail(it);
+          openStudioModal(() => showDetail(it));
         }
       });
       el.addEventListener("contextmenu", ev => {
         if (it._other) return;
         ev.preventDefault();
-        if (typeof openRowOverride === "function") openRowOverride(it);
+        if (typeof openRowOverride === "function") openStudioModal(() => openRowOverride(it));
       });
     });
-  }
-
-  function renderStudioList() {
-    const host = $("stMain");
-    if (!host) return;
-    const rows = getStudioRows().slice(0, 60);
-    if (!rows.length) {
-      host.innerHTML = `<div class="st-dim" style="margin:auto;padding:40px 0">${esc(t("st.empty", "暂无数据"))}</div>`;
-      return;
-    }
-    host.innerHTML = `<div class="st-list">${rows.map((it, i) => {
-      const picked = isRowPicked(it);
-      return `<div class="st-lrow${it.cleanable ? " cleanable" : ""}" data-li="${i}">
-        <input type="checkbox" class="st-lchk" data-li="${i}" ${picked ? "checked" : ""}>
-        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500">${esc(it.display_name || it.name)}</span>
-        ${it.cleanable ? `<span class="st-clean-pill">${esc(t("badge.clean", "可清理"))}</span>` : ""}
-        <span class="st-mono" style="font-size:12.5px;font-weight:600">${esc(fmt(it.size || 0))}</span>
-      </div>`;
-    }).join("")}</div>`;
-    host.querySelectorAll(".st-lchk").forEach(cb => cb.addEventListener("click", ev => {
-      ev.stopPropagation();
-      toggleRowPick(rows[+cb.dataset.li]);
-    }));
-    host.querySelectorAll(".st-lrow").forEach(row => row.addEventListener("click", ev => {
-      if (ev.target.classList.contains("st-lchk")) return;
-      const it = rows[+row.dataset.li];
-      if (it.type === "dir" && it.can_drill) fsDrill(it).then(() => syncStudio());
-      else if (typeof showDetail === "function") showDetail(it);
-    }));
   }
 
   function renderStudioGames() {
@@ -776,7 +773,7 @@
       </div>`).join("")}</div>`;
     host.querySelectorAll(".st-lrow").forEach(row => row.addEventListener("click", () => {
       const g = list[+row.dataset.gi];
-      if (g && typeof showDetail === "function") showDetail({ ...g, type: "dir", path: g.path || g.install_dir || "" });
+      if (g && typeof showDetail === "function") openStudioModal(() => showDetail({ ...g, type: "dir", path: g.path || g.install_dir || "" }));
     }));
   }
 
@@ -784,14 +781,14 @@
     const host = $("stMain");
     if (!host) return;
     const cards = [
-      { k: "bf", name: t("bf.title", "全盘大文件排行"), fn: () => typeof openBigFiles === "function" && openBigFiles() },
-      { k: "dup", name: t("dup.title", "重复大文件"), fn: () => typeof openDupFiles === "function" && openDupFiles() },
-      { k: "ac", name: t("ac.title", "应用专清"), fn: () => typeof openAppClean === "function" && openAppClean() },
-      { k: "bw", name: t("bw.title", "毒瘤软件清除"), fn: () => typeof openBloatware === "function" && openBloatware() },
-      { k: "slim", name: t("slim.title", "Windows 官方组件安全瘦身"), fn: () => typeof openSysSlim === "function" && openSysSlim() },
-      { k: "jm", name: t("st.toolMove", "无损搬家"), fn: () => typeof openJunctionMove === "function" && openJunctionMove() },
-      { k: "dl", name: t("dl.title", "下载目录整理建议"), fn: () => typeof openDownloadsAdvice === "function" && openDownloadsAdvice() },
-      { k: "snap", name: t("snap.title", "磁盘快照对比"), fn: () => typeof openSnapDiff === "function" && openSnapDiff() },
+      { k: "bf", name: t("bf.title", "全盘大文件排行"), fn: () => typeof openBigFiles === "function" && openStudioModal(openBigFiles) },
+      { k: "dup", name: t("dup.title", "重复大文件"), fn: () => typeof openDupFiles === "function" && openStudioModal(openDupFiles) },
+      { k: "ac", name: t("ac.title", "应用专清"), fn: () => typeof openAppClean === "function" && openStudioModal(openAppClean) },
+      { k: "bw", name: t("bw.title", "毒瘤软件清除"), fn: () => typeof openBloatware === "function" && openStudioModal(openBloatware) },
+      { k: "slim", name: t("slim.title", "Windows 官方组件安全瘦身"), fn: () => typeof openSysSlim === "function" && openStudioModal(openSysSlim) },
+      { k: "jm", name: t("st.toolMove", "无损搬家"), fn: () => typeof openJunctionMove === "function" && openStudioModal(openJunctionMove) },
+      { k: "dl", name: t("dl.title", "下载目录整理建议"), fn: () => typeof openDownloadsAdvice === "function" && openStudioModal(openDownloadsAdvice) },
+      { k: "snap", name: t("snap.title", "磁盘快照对比"), fn: () => typeof openSnapDiff === "function" && openStudioModal(openSnapDiff) },
     ];
     host.innerHTML = `<div class="st-an-grid">${cards.map((c, i) => `
       <div class="st-an-card" data-ai="${i}">
@@ -803,8 +800,9 @@
 
   function renderStudioMain() {
     renderCrumbs();
+    const subBtn = $("stSubToggle");
+    if (subBtn) subBtn.style.display = stTab === "treemap" ? "inline-flex" : "none";
     if (stTab === "treemap") renderTreemap();
-    else if (stTab === "list") renderStudioList();
     else if (stTab === "games") renderStudioGames();
     else renderStudioAnalysis();
   }
