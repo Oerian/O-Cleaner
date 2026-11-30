@@ -2177,37 +2177,26 @@ function confirmDialog() {
 
   const total = rows.reduce((a, r) => a + r.size, 0);
   const isHighRisk = r => r === "高" || r === "High";
-  const isMidRisk = r => r === "中" || r === "Medium";
-  const risky = rows.filter(r => isHighRisk(r.risk) || isMidRisk(r.risk));
   // recycle:（游戏回收项）整目录删除、不支持进回收站，与 recycle-bin 一样排除
   const trashable = rows.some(r => isHighRisk(r.risk)
     && !r.id.startsWith("recycle-bin") && !r.id.startsWith("recycle:"));
   const admin = rows.filter(r => r.admin);
   const nonClean = rows.filter(r => r.nonClean);
   hasNonCleanSel = nonClean.length > 0;
-  const riskyNote = r => r.id.startsWith("recycle-bin")
-    ? t("cc.trashNote","清空后无法恢复") : t("cc.diagNote","删除后历史诊断线索丢失");
 
   $("modal").innerHTML = `
     <h2>${t("cc.title","确认清理 —— {drive}: 盘 · 执行后无法恢复").replace("{drive}", esc(drive))}</h2>
     <div class="mbody">
-      ${nonClean.length ? `<div class="warnpane"><b>${t("cc.nonCleanHead","包含 {n} 项「建议保留 / 未识别」—— 工具不推荐删除：").replace("{n}", nonClean.length)}</b>
-        ${t("cc.nonCleanBody","这些不是缓存，可能是软件本体、个人文件或无法判定用途的目录；删除后可能无法恢复。请确认你已亲自打开看过内容。")}<ul>${
-        nonClean.slice(0, 8).map(r => `<li>${esc(r.label)} —— ${esc(r.path)}</li>`).join("")
-        }${nonClean.length > 8 ? `<li>${t("cc.andMore","…等 {n} 项").replace("{n}", nonClean.length)}</li>` : ""}</ul></div>` : ""}
-      ${risky.length ? `<div class="warnpane"><b>${t("cc.riskyHead","包含不可逆或会影响排查的项：")}</b><ul>${
-        risky.map(r => `<li>${esc(r.label)}（${t("cc.risk","风险")} ${esc(r.risk)}）—— ${esc(riskyNote(r))}</li>`).join("")
-      }</ul></div>` : ""}
       ${trashable ? `<label style="display:flex;gap:8px;align-items:center;margin:10px 0;font-size:13.5px;cursor:pointer">
         <input type="checkbox" id="mTrash" checked>
-        ${t("cc.trashOpt","高风险项删进回收站（可恢复；清空回收站后才真正释放空间，本次统计不含这部分）")}
+        ${t("cc.trashOpt","删进回收站（可恢复；清空回收站后才真正释放空间，本次统计不含这部分）")}
       </label>` : ""}
-      ${admin.length && !STATE.is_admin ? `<div class="warnpane">${t("cc.adminNote","以下项需要管理员权限，当前普通权限会失败：")}
+      ${admin.length && !STATE.is_admin ? `<div class="hint" style="margin:6px 0 10px">${t("cc.adminNote","以下项需要管理员权限，当前普通权限会失败：")}
         ${esc(admin.map(r => r.label).join("、"))}</div>` : ""}
       <table>
         <thead><tr><th>${t("cc.thItem","清理项")}</th><th>${t("cc.thPath","路径")}</th><th class="n">${t("cc.thSize","大小")}</th><th class="n">${t("cc.thFiles","文件数")}</th></tr></thead>
         <tbody>${rows.map((r, ri) => `<tr data-ri="${ri}">
-          <td>${esc(r.label)} <span class="badge ${riskCls(r.risk)}">${esc(r.risk)}</span>
+          <td>${esc(r.label)}
             ${r.note ? `<div style="color:var(--dim2);font-size:11.5px">${esc(r.note)}</div>` : ""}</td>
           <td class="mono" style="color:var(--dim2);font-size:11.5px">${esc(r.path)}</td>
           <td class="n">${fmt(r.size)}</td><td class="n">${r.files.toLocaleString()}</td>
@@ -2221,7 +2210,7 @@ function confirmDialog() {
       <div class="left">${t("cc.total","共 {n} 项，预计释放").replace("{n}", rows.length)}
         <b style="color:var(--ok)">${fmt(total)}</b></div>
       <button id="mCancel" class="ghost">${t("cc.cancel","取消")}</button>
-      <button id="mGo" class="go">${nonClean.length ? t("cc.goAnyway","仍要删除（含 {n} 项非推荐项）").replace("{n}", nonClean.length) : t("cc.go","确认删除")}</button>
+      <button id="mGo" class="go">${t("cc.go","确认删除")}</button>
     </div>`;
   $("mask").classList.add("on");
   $("mCancel").addEventListener("click", closeModal);
@@ -2452,6 +2441,7 @@ async function doClean() {
   }
   _lastCleanReq = { ids: [...selected], paths: dirSel,
     only_paths: only, allow_non_cleanable: !!hasNonCleanSel,
+    allow_user_data: dirSel.length > 0 || !!hasNonCleanSel,
     drive, custom_path: customPath,
     trash: !!(trashBox && trashBox.checked) };
   try {
@@ -2463,6 +2453,7 @@ async function doClean() {
                                paths: dirSel,
                                only_paths: only,
                                allow_non_cleanable: !!hasNonCleanSel,
+                               allow_user_data: dirSel.length > 0 || !!hasNonCleanSel,
                                drive, custom_path: customPath,
                                trash: !!(trashBox && trashBox.checked) })
       });

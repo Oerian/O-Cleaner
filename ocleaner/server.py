@@ -859,7 +859,9 @@ class Handler(BaseHTTPRequestHandler):
         # 缺任何一层，这个端点就会退化成「页面可以删任意目录」的口子。
         if route == "/__oc__/clean-game":
             p = str(body.get("path") or "")
-            ok, why = _core.check_deletable(p, "tree")
+            # 用户在界面显式勾选/点击清理的游戏本体或卸载残留，允许穿透 Program Files 区域限制，
+            # 但系统目录/根路径/自保护/Junction 复检及下方平台子目录白名单校验照常生效。
+            ok, why = _core.check_deletable(p, "tree", allow_user_data=True)
             if not ok:
                 return self._json({"error": why}, 400)
             norm = os.path.normpath(os.path.abspath(p))
