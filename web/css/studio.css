@@ -58,41 +58,42 @@ html[data-ui="studio"] {
   --st-mint: #0f766e;
 
   /* 清透液态玻璃：真实 Snell 折射 SVG 光学滤镜 + 3D 凸面厚边 + 悬浮投影 */
-  --st-shell-blur: url(#stLiquidCard) saturate(175%) brightness(1.03);
-  --st-tile-blur: url(#stLiquidCard) saturate(185%) brightness(1.04);
-  --st-pill-blur: url(#stLiquidPill) saturate(180%) brightness(1.03);
-  --st-shell-bg: linear-gradient(138deg, rgba(255,255,255,0.44) 0%, rgba(255,255,255,0.16) 52%, rgba(255,255,255,0.34) 100%);
-  --st-tile-bg: linear-gradient(138deg, rgba(255,255,255,0.52) 0%, rgba(255,255,255,0.18) 52%, rgba(255,255,255,0.38) 100%);
-  --st-tile-clean-bg: linear-gradient(138deg, rgba(255,255,255,0.56) 0%, rgba(255,255,255,0.22) 52%, rgba(255,255,255,0.42) 100%);
+  --st-shell-blur: url(#stLiquidCard) saturate(165%) brightness(1.03);
+  --st-tile-blur: url(#stLiquidCard) saturate(175%) brightness(1.04);
+  --st-pill-blur: url(#stLiquidPill) saturate(170%) brightness(1.03);
+  --st-shell-bg: linear-gradient(138deg, rgba(255,255,255,0.62) 0%, rgba(255,255,255,0.28) 52%, rgba(255,255,255,0.48) 100%);
+  --st-tile-bg: linear-gradient(138deg, rgba(255,255,255,0.72) 0%, rgba(255,255,255,0.34) 52%, rgba(255,255,255,0.56) 100%);
+  --st-tile-clean-bg: linear-gradient(138deg, rgba(255,255,255,0.76) 0%, rgba(255,255,255,0.38) 52%, rgba(255,255,255,0.60) 100%);
 
-  /* 3D 光学斜向折射倒角与晶体悬浮投影（纯白底清晰可见、零偏色） */
-  --st-bd: rgba(0,0,0,0.13);
-  --st-bd-clean: rgba(0,0,0,0.18);
-  --st-rim-grad: linear-gradient(138deg, rgba(255,255,255,1) 0%, rgba(0,0,0,0.14) 42%, rgba(0,0,0,0.22) 72%, rgba(255,255,255,0.92) 100%);
-  --st-rim-clean: linear-gradient(138deg, rgba(255,255,255,1) 0%, rgba(0,0,0,0.18) 54%, rgba(255,255,255,0.92) 100%);
+  /* 3D 光学斜向折射倒角与晶体悬浮投影（日间模式高辨识度无偏色透明玻璃） */
+  --st-bd: rgba(0,0,0,0.12);
+  --st-bd-clean: rgba(15,118,110,0.34);
+  --st-rim-grad: linear-gradient(138deg, rgba(255,255,255,1) 0%, rgba(255,255,255,0.55) 34%, rgba(0,0,0,0.14) 72%, rgba(255,255,255,0.92) 100%);
+  --st-rim-clean: linear-gradient(138deg, rgba(255,255,255,1) 0%, rgba(15,118,110,0.32) 56%, rgba(255,255,255,0.92) 100%);
   --st-shell-shadow:
-    0 20px 50px rgba(0,0,0,0.11),
-    0 3px 10px rgba(0,0,0,0.065),
+    0 20px 50px rgba(0,0,0,0.10),
+    0 3px 10px rgba(0,0,0,0.06),
     inset 0 2px 3px rgba(255,255,255,0.98),
-    inset 1.5px 0 2px rgba(255,255,255,0.85),
-    inset 0 -2px 4px rgba(0,0,0,0.075),
-    inset -1px 0 2px rgba(0,0,0,0.045);
-  --st-tile-shadow:
-    0 12px 30px rgba(0,0,0,0.10),
-    0 2px 6px rgba(0,0,0,0.06),
-    inset 0 2px 3px rgba(255,255,255,0.98),
-    inset 1.5px 0 2px rgba(255,255,255,0.82),
+    inset 1.5px 0 2px rgba(255,255,255,0.86),
     inset 0 -2px 4px rgba(0,0,0,0.07),
     inset -1px 0 2px rgba(0,0,0,0.04);
-  --st-hover-sheen: rgba(255,255,255,0.85);
-  --st-well: rgba(0,0,0,0.048);
-  --st-sub-bg: linear-gradient(148deg, rgba(255,255,255,0.62), rgba(0,0,0,0.025));
+  --st-tile-shadow:
+    0 12px 28px rgba(0,0,0,0.09),
+    0 2px 6px rgba(0,0,0,0.055),
+    inset 0 2px 3px rgba(255,255,255,0.98),
+    inset 1.5px 0 2px rgba(255,255,255,0.84),
+    inset 0 -2px 4px rgba(0,0,0,0.065),
+    inset -1px 0 2px rgba(0,0,0,0.035);
+  --st-hover-sheen: rgba(255,255,255,0.88);
+  --st-well: rgba(0,0,0,0.055);
+  --st-sub-bg: linear-gradient(148deg, rgba(255,255,255,0.72), rgba(255,255,255,0.42));
   --st-grain-op: 0;
-  /* 纯白画布 + 极轻无色建筑明暗折光，让无壁纸纯白底也能折射出真实玻璃层次 */
+  /* 纯中性建筑银白折光底面（100% 无色差灰白阶），让透明玻璃的折射与悬浮感清晰可见 */
   --st-bg-grad:
-    radial-gradient(880px 520px at 18% 14%, #ffffff 0%, transparent 62%),
-    radial-gradient(760px 520px at 84% 86%, rgba(0,0,0,0.045) 0%, transparent 64%),
-    linear-gradient(145deg, #ffffff 0%, #f7f7f8 52%, #f0f0f2 100%);
+    radial-gradient(860px 520px at 14% 12%, rgba(255,255,255,0.96) 0%, transparent 58%),
+    radial-gradient(740px 500px at 86% 84%, rgba(168,168,174,0.34) 0%, transparent 62%),
+    repeating-linear-gradient(135deg, rgba(255,255,255,0.22) 0px, rgba(255,255,255,0.22) 1px, transparent 1px, transparent 48px),
+    linear-gradient(145deg, #e4e4e7 0%, #ededef 48%, #dcdcde 100%);
 }
 
 /* 材质切换：高斯磨砂玻璃（白底 / 浅色背景图，明显哑光雾化 + 磨砂颗粒） */
@@ -509,6 +510,48 @@ html[data-ui="studio"][data-st-theme="light"] .st-chip {
   transition: opacity .24s ease;
 }
 .st-tile:hover::after { opacity: 1; }
+.st-tile.has-subs {
+  justify-content: flex-start;
+  gap: 10px;
+}
+.st-chk {
+  width: 17px;
+  height: 17px;
+  border-radius: 6px;
+  border: 1.5px solid var(--st-bd-clean);
+  background: var(--st-well);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  cursor: pointer;
+  color: transparent;
+  transition: background .16s ease, border-color .16s ease, color .16s ease, transform .14s ease;
+}
+.st-chk:hover {
+  border-color: var(--st-mint);
+  transform: scale(1.06);
+}
+.st-chk.on {
+  background: var(--st-mint);
+  border-color: var(--st-mint);
+  color: #ffffff;
+}
+.st-gsec {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+.st-gsec-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--st-dim);
+  padding: 2px 4px;
+}
 .st-tile.cleanable {
   background: var(--st-tile-clean-bg);
 }
@@ -863,7 +906,16 @@ html[data-ui="studio"][data-st-theme="dark"] .mask {
 }
 html[data-ui="studio"] .modal,
 html[data-ui="studio"] .dlgbox {
-  background: linear-gradient(148deg, rgba(255,255,255,0.88) 0%, rgba(255,255,255,0.74) 55%, rgba(255,255,255,0.84) 100%);
+  --bg: rgba(255,255,255,0.45);
+  --panel: rgba(255,255,255,0.62);
+  --panel2: rgba(0,0,0,0.045);
+  --panel-hover: rgba(0,0,0,0.075);
+  --line: rgba(0,0,0,0.09);
+  --line2: rgba(0,0,0,0.16);
+  --fg: #18181b;
+  --dim: rgba(24,24,27,0.58);
+  --accent: #0f766e;
+  background: linear-gradient(148deg, rgba(255,255,255,0.86) 0%, rgba(255,255,255,0.72) 55%, rgba(255,255,255,0.82) 100%);
   backdrop-filter: blur(36px) saturate(165%);
   -webkit-backdrop-filter: blur(36px) saturate(165%);
   color: var(--st-fg);
@@ -876,6 +928,15 @@ html[data-ui="studio"] .dlgbox {
 }
 html[data-ui="studio"][data-st-theme="dark"] .modal,
 html[data-ui="studio"][data-st-theme="dark"] .dlgbox {
+  --bg: rgba(18,20,26,0.65);
+  --panel: rgba(255,255,255,0.07);
+  --panel2: rgba(255,255,255,0.05);
+  --panel-hover: rgba(255,255,255,0.11);
+  --line: rgba(255,255,255,0.12);
+  --line2: rgba(255,255,255,0.22);
+  --fg: rgba(255,255,255,0.94);
+  --dim: rgba(255,255,255,0.56);
+  --accent: #5eead4;
   background: linear-gradient(148deg, rgba(24,26,32,0.86) 0%, rgba(16,18,24,0.78) 100%);
   color: rgba(255,255,255,0.94);
   border: 1px solid rgba(255,255,255,0.18);

@@ -10,12 +10,12 @@
   const ST_SUBS_KEY = "oc-st-subs";
   let stTab = "treemap";   // treemap | games | analysis
   let stQuery = "";
-  let stShowSubs = true;
+  let stShowSubs = false;
   let stShowAll = false;
   let _mounted = false;
   let _ro = null;
 
-  try { stShowSubs = localStorage.getItem(ST_SUBS_KEY) !== "0"; } catch (_) {}
+  try { stShowSubs = localStorage.getItem(ST_SUBS_KEY) === "1"; } catch (_) {}
 
   function openStudioModal(fn) {
     const m = $("modal"), mask = $("mask");
@@ -340,7 +340,7 @@
           <div class="st-stage-head">
             <div class="st-crumbs" id="stCrumbs"></div>
             <div style="display:flex;align-items:center;gap:8px">
-              <button type="button" class="st-chip" id="stSubToggle">${esc(stShowSubs ? t("st.subOn", "含子项") : t("st.subOff", "仅大项"))}</button>
+              <button type="button" class="st-chip" id="stSubToggle">${esc(stShowSubs ? t("st.subOn", "展开子项") : t("st.subOff", "仅顶层"))}</button>
               <div class="st-seg" id="stViewTabs">
                 <button type="button" data-st="treemap" class="on">${esc(t("st.tabArea", "面积"))}</button>
                 <button type="button" data-st="games">${esc(t("st.tabGames", "游戏"))}</button>
@@ -348,7 +348,7 @@
               </div>
             </div>
           </div>
-          <div id="stMain" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>
+          <div id="stMain" style="flex:1;display:flex;flex-direction:column;min-height:0;overflow-y:auto;overflow-x:hidden;padding-right:2px"></div>
         </div>
 
         <div class="st-side">
@@ -406,7 +406,7 @@
     $("stSubToggle").addEventListener("click", () => {
       stShowSubs = !stShowSubs;
       try { localStorage.setItem(ST_SUBS_KEY, stShowSubs ? "1" : "0"); } catch (_) {}
-      $("stSubToggle").textContent = stShowSubs ? t("st.subOn", "含子项") : t("st.subOff", "仅大项");
+      $("stSubToggle").textContent = stShowSubs ? t("st.subOn", "展开子项") : t("st.subOff", "仅顶层");
       if (stTab === "treemap") renderTreemap();
     });
     $("stBgFile").addEventListener("change", ev => {
@@ -576,7 +576,11 @@
     if (!box) return;
     const cur = fsStack.length ? fsStack[fsStack.length - 1] : null;
     const totalTxt = FS ? (cur ? fmt(cur.size || 0) : (FS.scanned_total_h || "")) : "";
-    let html = `<button type="button" data-ci="-1" style="font-weight:600;color:var(--st-fg)">${esc(drive)}:\\</button>`;
+    let html = "";
+    if (fsStack.length) {
+      html += `<button type="button" data-ci="up" class="st-chip" style="padding:3px 9px;font-size:11px;margin-right:4px">← ${esc(t("st.backUp", "返回"))}</button>`;
+    }
+    html += `<button type="button" data-ci="-1" style="font-weight:600;color:var(--st-fg)">${esc(drive)}:\\</button>`;
     fsStack.forEach((s, idx) => {
       html += `<span style="color:var(--st-dim2)">›</span><button type="button" data-ci="${idx}">${esc(s.name)}</button>`;
     });
@@ -585,10 +589,30 @@
     if (cln > 0) {
       html += `<span class="st-crumb-stat st-mono">${esc(t("st.cleanableLbl", "可清理"))} ${esc(fmt(cln))}</span>`;
     }
+    if (stShowAll) {
+      html += `<button type="button" data-ci="collapse" class="st-chip" style="padding:2px 9px;font-size:11px;margin-left:6px">${esc(t("st.collapseAll", "收起"))}</button>`;
+    }
     box.innerHTML = html;
     box.querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
-      const i = parseInt(b.dataset.ci, 10);
-      fsStack = i < 0 ? [] : fsStack.slice(0, i + 1);
+      const v = b.dataset.ci;
+      if (v === "collapse") { stShowAll = false; renderTreemap(); renderCrumbs(); return; }
+      stShowAll = false;
+      const i = v === "up" ? fsStack.length - 2 : parseInt(v, 10);
+      if (i < 0) {
+        fsStack = [];
+        if (typeof renderOverview === "function") renderOverview();
+        if (typeof renderChart === "function") renderChart();
+        syncStudio();
+        return;
+      }
+      const target = fsStack[i];
+      const key = target ? normKey(target.path) : "";
+      const hasCached = !!(FS && ((FS.kids && FS.kids[key] && FS.kids[key].length) || (FS.hiddenKids && FS.hiddenKids[key]) || (FS.nodes && FS.nodes.some(n => n.parent === key))));
+      fsStack = fsStack.slice(0, i + 1);
+      if (!hasCached && target && typeof fsDrill === "function") {
+        fsDrill({ ...target, type: "dir", can_drill: true }).then(() => syncStudio());
+        return;
+      }
       if (typeof renderOverview === "function") renderOverview();
       if (typeof renderChart === "function") renderChart();
       syncStudio();
@@ -613,10 +637,10 @@
     }
     host.innerHTML = `<div class="st-treemap" id="stTreemap"></div>`;
     const box = $("stTreemap");
-    const W = Math.max(320, box.clientWidth || 720);
-    const H = Math.max(440, box.clientHeight || 480);
-    const maxTiles = stShowAll ? 24 : (W >= 820 ? 9 : 7);
-    const rows = allRows.length > maxTiles + 1
+    const W = Math.max(320, host.clientWidth - 4 || 720);
+    const hostH = Math.max(440, host.clientHeight || 480);
+    const maxTiles = stShowAll ? allRows.length : (W >= 820 ? 9 : 7);
+    const rows = !stShowAll && allRows.length > maxTiles + 1
       ? [
           ...allRows.slice(0, maxTiles),
           {
@@ -625,16 +649,21 @@
             size: allRows.slice(maxTiles).reduce((a, b) => a + (b.size || 0), 0),
           },
         ]
-      : allRows;
+      : allRows.slice(0, 40);
+    const H = stShowAll && rows.length > 10 ? Math.max(hostH, rows.length * 54) : hostH;
+    box.style.height = `${H}px`;
+    box.style.flex = "0 0 auto";
     const layerTotal = Math.max(1, allRows.reduce((a, b) => a + (b.size || 0), 0));
     const gap = 10;
     const rects = squarify(rows, 0, 0, W, H);
+    const chkSvg = `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="M20 6 9 17l-5-5"/></svg>`;
 
     box.innerHTML = rects.map((r, i) => {
       const it = r.it;
       const rw = Math.max(44, r.w - gap);
       const rh = Math.max(44, r.h - gap);
-      const picked = !it._other && isRowPicked(it);
+      const canPick = !it._other && !it.hidden_group && !it.hidden_agg && !it.excluded;
+      const picked = canPick && isRowPicked(it);
       const cleanCls = !it._other && it.cleanable ? " cleanable" : "";
       const pickCls = picked ? " picked" : "";
       const xl = rw >= 310 && rh >= 260;
@@ -645,15 +674,16 @@
       const parentName = !it._other && stQuery ? String(it.path || "").replace(/\\[^\\]+$/, "") : "";
       const label = it.display_name || it.name;
       const pct = ((it.size || 0) / layerTotal * 100);
-      const pctStr = pct >= 10 ? `${pct.toFixed(1)}%` : `${pct.toFixed(1)}%`;
+      const pctStr = `${pct.toFixed(1)}%`;
       const tip = `${label} · ${fmt(it.size || 0)} (${pctStr})`;
+      const chkHtml = canPick ? `<span class="st-chk${picked ? " on" : ""}" data-pick="${i}" title="${esc(t("st.pickTip", "勾选加入清理"))}">${chkSvg}</span>` : "";
 
       if (compact) {
         return `
           <div class="st-tile${cleanCls}${pickCls}" data-idx="${i}" title="${esc(tip)}"
-               style="left:${r.x.toFixed(1)}px;top:${r.y.toFixed(1)}px;width:${rw.toFixed(1)}px;height:${rh.toFixed(1)}px;padding:9px 11px;animation-delay:${i * 24}ms">
-            <div style="display:flex;align-items:center;gap:6px;min-width:0">
-              ${it.cleanable ? `<span data-pick="${i}" style="width:7px;height:7px;border-radius:99px;background:var(--st-mint);flex:0 0 auto;cursor:pointer"></span>` : ""}
+               style="left:${r.x.toFixed(1)}px;top:${r.y.toFixed(1)}px;width:${rw.toFixed(1)}px;height:${rh.toFixed(1)}px;padding:9px 11px;animation-delay:${i * 20}ms">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0;position:relative;z-index:1">
+              ${chkHtml}
               <span class="st-tile-name" style="font-size:12px">${esc(label)}</span>
             </div>
             <span class="st-tile-size st-mono" style="font-size:11.5px;color:var(--st-dim)">${esc(fmt(it.size || 0))}</span>
@@ -672,8 +702,10 @@
         </div>`;
 
       let bodyHtml = "";
+      let hasSubs = false;
       if (it.cleanable) {
         const subKids = stShowSubs && med && allKids.length ? allKids.slice(0, 2) : [];
+        hasSubs = subKids.length > 0;
         bodyHtml = `
           <div style="position:relative;z-index:1">
             <div class="st-tile-name" style="font-size:${med ? "15px" : "13px"}">${esc(label)}</div>
@@ -684,6 +716,7 @@
               </div>` : ""}
           </div>`;
       } else if (stShowSubs && !it._other && xl && allKids.length) {
+        hasSubs = true;
         const maxK = Math.max(1, it.size || 1);
         const showKids = allKids.slice(0, 6);
         bodyHtml = `
@@ -698,6 +731,7 @@
             }).join("")}
           </div>`;
       } else if (stShowSubs && !it._other && med && allKids.length) {
+        hasSubs = true;
         const showKids = allKids.slice(0, rh >= 210 ? 3 : 2);
         bodyHtml = `
           <div class="st-tile-sublist">
@@ -706,16 +740,18 @@
       }
 
       return `
-        <div class="st-tile${cleanCls}${pickCls}" data-idx="${i}" title="${esc(tip)}"
-             style="left:${r.x.toFixed(1)}px;top:${r.y.toFixed(1)}px;width:${rw.toFixed(1)}px;height:${rh.toFixed(1)}px;animation-delay:${i * 24}ms">
+        <div class="st-tile${cleanCls}${pickCls}${hasSubs ? " has-subs" : ""}" data-idx="${i}" title="${esc(tip)}"
+             style="left:${r.x.toFixed(1)}px;top:${r.y.toFixed(1)}px;width:${rw.toFixed(1)}px;height:${rh.toFixed(1)}px;animation-delay:${i * 20}ms">
           <div>
             <div class="st-tile-top">
-              ${it.cleanable
-                ? `<span class="st-clean-pill${picked ? " on" : ""}" data-pick="${i}">
-                     <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg>
-                     ${esc(t("badge.clean", "可清理"))}
-                   </span>`
-                : `<span class="st-tile-name" style="font-size:${nameSz}">${esc(label)}</span>`}
+              <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                ${chkHtml}
+                ${it.cleanable
+                  ? `<span class="st-clean-pill${picked ? " on" : ""}" data-pick="${i}">
+                       ${esc(t("badge.clean", "可清理"))}
+                     </span>`
+                  : `<span class="st-tile-name" style="font-size:${nameSz}">${esc(label)}</span>`}
+              </div>
               <span class="st-tile-size st-mono" style="font-size:${sizeSz}">${esc(fmt(it.size || 0))}</span>
             </div>
             ${!it.cleanable ? metaHtml : ""}
@@ -734,6 +770,7 @@
         if (ev.target.closest("[data-pick]")) return;
         if (it._other) {
           stShowAll = !stShowAll;
+          renderCrumbs();
           renderTreemap();
           return;
         }
@@ -756,24 +793,49 @@
   function renderStudioGames() {
     const host = $("stMain");
     if (!host) return;
-    const list = []
-      .concat((STEAM && STEAM.games) || [])
-      .concat((GAMES && GAMES.epic && GAMES.epic.games) || [])
-      .concat((GAMES && GAMES.gog && GAMES.gog.games) || []);
-    if (!list.length) {
+    const sections = [
+      { title: t("st.gOrphans", "游戏卸载残留"), items: (STEAM && STEAM.orphans) || [], cleanable: true },
+      { title: t("st.gSteam", "Steam 游戏库"), items: (STEAM && STEAM.games) || [], cleanable: false },
+      { title: t("st.gEpic", "Epic 游戏库"), items: (GAMES && GAMES.epic && GAMES.epic.games) || [], cleanable: false },
+      { title: t("st.gGog", "GOG 游戏库"), items: (GAMES && GAMES.gog && GAMES.gog.games) || [], cleanable: false },
+    ].filter(s => s.items.length > 0);
+    if (!sections.length) {
       host.innerHTML = `<div class="st-dim" style="margin:auto;padding:40px 0">${esc(t("st.loadingGames", "正在读取游戏库…"))}</div>`;
       return;
     }
-    list.sort((a, b) => (b.size || 0) - (a.size || 0));
-    host.innerHTML = `<div class="st-list">${list.slice(0, 60).map((g, i) => `
-      <div class="st-lrow" data-gi="${i}">
-        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500">${esc(g.name || g.title || g.path)}</span>
-        <span class="st-dim">${esc(g.platform || "Steam")}</span>
-        <span class="st-mono" style="font-size:12.5px;font-weight:600">${esc(g.size_h || fmt(g.size || 0))}</span>
-      </div>`).join("")}</div>`;
-    host.querySelectorAll(".st-lrow").forEach(row => row.addEventListener("click", () => {
-      const g = list[+row.dataset.gi];
-      if (g && typeof showDetail === "function") openStudioModal(() => showDetail({ ...g, type: "dir", path: g.path || g.install_dir || "" }));
+    const flat = [];
+    const chkSvg = `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="M20 6 9 17l-5-5"/></svg>`;
+    host.innerHTML = `<div class="st-list">${sections.map(sec => {
+      const sorted = sec.items.slice().sort((a, b) => (b.size || 0) - (a.size || 0));
+      const sum = sorted.reduce((a, b) => a + (b.size || 0), 0);
+      return `<div class="st-gsec">
+        <div class="st-gsec-hd">
+          <span>${esc(sec.title)} (${sorted.length})</span>
+          <span class="st-mono">${esc(fmt(sum))}</span>
+        </div>
+        ${sorted.map(g => {
+          const gi = flat.length;
+          const itemPath = g.path || g.install_dir || "";
+          const rowObj = { ...g, type: "dir", path: itemPath, cleanable: sec.cleanable };
+          flat.push(rowObj);
+          const picked = itemPath && isRowPicked(rowObj);
+          return `<div class="st-lrow${sec.cleanable ? " cleanable" : ""}" data-gi="${gi}">
+            ${itemPath ? `<span class="st-chk${picked ? " on" : ""}" data-gpick="${gi}">${chkSvg}</span>` : ""}
+            <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500">${esc(g.name || g.title || itemPath)}</span>
+            ${sec.cleanable ? `<span class="st-clean-pill">${esc(t("badge.clean", "可清理"))}</span>` : ""}
+            <span class="st-mono" style="font-size:12.5px;font-weight:600">${esc(g.size_h || fmt(g.size || 0))}</span>
+          </div>`;
+        }).join("")}
+      </div>`;
+    }).join("")}</div>`;
+    host.querySelectorAll("[data-gpick]").forEach(el => el.addEventListener("click", ev => {
+      ev.stopPropagation();
+      toggleRowPick(flat[+el.dataset.gpick]);
+    }));
+    host.querySelectorAll(".st-lrow").forEach(row => row.addEventListener("click", ev => {
+      if (ev.target.closest("[data-gpick]")) return;
+      const g = flat[+row.dataset.gi];
+      if (g && typeof showDetail === "function") openStudioModal(() => showDetail(g));
     }));
   }
 
@@ -781,19 +843,19 @@
     const host = $("stMain");
     if (!host) return;
     const cards = [
-      { k: "bf", name: t("bf.title", "全盘大文件排行"), fn: () => typeof openBigFiles === "function" && openStudioModal(openBigFiles) },
-      { k: "dup", name: t("dup.title", "重复大文件"), fn: () => typeof openDupFiles === "function" && openStudioModal(openDupFiles) },
-      { k: "ac", name: t("ac.title", "应用专清"), fn: () => typeof openAppClean === "function" && openStudioModal(openAppClean) },
-      { k: "bw", name: t("bw.title", "毒瘤软件清除"), fn: () => typeof openBloatware === "function" && openStudioModal(openBloatware) },
-      { k: "slim", name: t("slim.title", "Windows 官方组件安全瘦身"), fn: () => typeof openSysSlim === "function" && openStudioModal(openSysSlim) },
-      { k: "jm", name: t("st.toolMove", "无损搬家"), fn: () => typeof openJunctionMove === "function" && openStudioModal(openJunctionMove) },
-      { k: "dl", name: t("dl.title", "下载目录整理建议"), fn: () => typeof openDownloadsAdvice === "function" && openStudioModal(openDownloadsAdvice) },
-      { k: "snap", name: t("snap.title", "磁盘快照对比"), fn: () => typeof openSnapDiff === "function" && openStudioModal(openSnapDiff) },
+      { k: "bf", name: t("bf.title", "全盘大文件排行"), tag: "Top Files", fn: () => typeof openBigFiles === "function" && openStudioModal(openBigFiles) },
+      { k: "dup", name: t("dup.title", "重复大文件"), tag: "SHA-256", fn: () => typeof openDupFiles === "function" && openStudioModal(openDupFiles) },
+      { k: "ac", name: t("ac.title", "应用专清"), tag: "App Cache", fn: () => typeof openAppClean === "function" && openStudioModal(openAppClean) },
+      { k: "bw", name: t("bw.title", "毒瘤软件清除"), tag: "Bloatware", fn: () => typeof openBloatware === "function" && openStudioModal(openBloatware) },
+      { k: "slim", name: t("slim.title", "Windows 官方组件安全瘦身"), tag: "DISM", fn: () => typeof openSysSlim === "function" && openStudioModal(openSysSlim) },
+      { k: "jm", name: t("st.toolMove", "无损搬家"), tag: "Junction", fn: () => typeof openJunctionMove === "function" && openStudioModal(openJunctionMove) },
+      { k: "dl", name: t("dl.title", "下载目录整理建议"), tag: "Downloads", fn: () => typeof openDownloadsAdvice === "function" && openStudioModal(openDownloadsAdvice) },
+      { k: "snap", name: t("snap.title", "磁盘快照对比"), tag: "Snapshot", fn: () => typeof openSnapDiff === "function" && openStudioModal(openSnapDiff) },
     ];
     host.innerHTML = `<div class="st-an-grid">${cards.map((c, i) => `
       <div class="st-an-card" data-ai="${i}">
-        <div style="font-size:14px;font-weight:600;color:var(--st-fg)">${esc(c.name)}</div>
-        <div class="st-dim" style="margin-top:auto">${esc(t("st.openTool", "打开"))} →</div>
+        <div class="st-mono st-dim" style="font-size:11px">${esc(c.tag)}</div>
+        <div style="font-size:14.5px;font-weight:600;color:var(--st-fg)">${esc(c.name)}</div>
       </div>`).join("")}</div>`;
     host.querySelectorAll(".st-an-card").forEach(el => el.addEventListener("click", () => cards[+el.dataset.ai].fn()));
   }
