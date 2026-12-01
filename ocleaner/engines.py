@@ -420,64 +420,61 @@ def _wiztree_parse(csv_path: str, on_progress=None,
         total_bytes = max(1, os.path.getsize(csv_path))
     except OSError:
         total_bytes = 1
-    read_bytes = 0
-    with open(csv_path, "r", encoding="utf-8-sig", errors="replace") as fh:
-        read_bytes += len(fh.readline().encode("utf-8", "replace"))  # WizTree 版本与捐赠提示
-        read_bytes += len(fh.readline().encode("utf-8", "replace"))  # 列名
+    read_chars = 0
+    with open(csv_path, "r", encoding="utf-8-sig", errors="replace", buffering=1024 * 1024) as fh:
+        read_chars += len(fh.readline())  # WizTree 版本与捐赠提示
+        read_chars += len(fh.readline())  # 列名
+        exts_get = exts.get
+        dirname = os.path.dirname
         for line in fh:
             n += 1
-            read_bytes += len(line.encode("utf-8", "replace"))
-            if on_progress and n % 20000 == 0:
+            read_chars += len(line)
+            if on_progress and n % 25000 == 0:
                 try:
-                    on_progress(min(1.0, read_bytes / total_bytes))
+                    on_progress(min(1.0, read_chars / total_bytes))
                 except Exception:
                     pass           # 报进度失败不影响解析
             # 路径一定被双引号包住，所以按「第一个引号闭合」切分比按逗号切分安全
-            # （路径里可以含逗号，按逗号切会把路径截断）。
             if not line.startswith('"'):
                 continue
             end = line.find('"', 1)
-            if end <= 1:
+            if end <= 1 or end + 2 >= len(line) or line[end + 1] != ",":
                 continue
-            path = line[1:end]
-            rest = line[end + 1:]
-            if not rest.startswith(","):
-                continue
-            parts = rest[1:].split(",", 1)
-            if not parts:
+            comma = line.find(",", end + 2)
+            if comma <= end + 2:
                 continue
             try:
-                size = int(parts[0])
+                size = int(line[end + 2:comma])
             except (ValueError, TypeError):
                 continue
-            low = os.path.normpath(path).lower()
+            path = line[1:end]
             if path.endswith("\\"):
-                # 盘根第一层目录无条件保留：资源管理器里看得到的每一项
-                # 都必须出现在顶层视图里。此前 System Volume Information、
-                # Config.Msi 这类小体积隐藏项被门槛整个挡掉，
-                # 「扫出来的比资源管理器少几项」就是这么来的。
-                # 深层子目录仍按体积门槛裁剪，内存不受影响。
+                low = (path[:-1] if len(path) > 3 else path).lower()
                 if size >= floor or low.count("\\") <= 1:
                     dirs[low] = size
             else:
                 # 扩展名分布统计**全量文件**（含被门槛裁掉的），见 docstring
-                _core._ext_bump(exts, path, size)
-                if size >= floor or low.count("\\") <= 1:
-                    # 盘根下的文件同样无条件保留：门槛只是省内存的手段，而盘根
-                    # 一共就几十个文件，留下几个 KB 的完全无所谓。不这么做的话，
-                    # AMTAG.BIN / DumpStack.log.tmp 这类**很小但默认隐藏**的文件
-                    # 在解析阶段就被丢掉，下游 _core._is_hidden_sys 的属性判定根本
-                    # 拿不到它们 —— 「隐藏项」页签因此比资源管理器少几项。
-                    # 深层文件仍按门槛裁剪，内存不受影响。
-                    parent = os.path.dirname(low)
+                slash = path.rfind("\\")
+                dot = path.rfind(".", slash + 1)
+                ext = path[dot + 1:dot + 17].lower() if dot > slash else ""
+                st = exts_get(ext)
+                if st is None:
+                    exts[ext] = [size, 1]
+                else:
+                    st[0] += size
+                    st[1] += 1
+                if size >= floor or path.count("\\") <= 1:
+                    low = path.lower()
+                    parent = dirname(low)
                     files.setdefault(parent, []).append(
-                        (path.rstrip("\\").split("\\")[-1], size, path))
+                        (path[slash + 1:], size, path))
     if on_progress:
         try:
             on_progress(1.0)
         except Exception:
             pass
-    return {"dirs": dirs, "files": files, "rows": n, "ext": exts}
+    return {"dirs": dirs, "files": files, "rows": n, "ext": exts,
+            "file_floor_mb": floor // (1024 * 1024)}
 
 _MFT_FSCTL_GET_NTFS_VOLUME_DATA = 0x00090064
 
@@ -1056,7 +1053,7 @@ def _mft_build_table(letter: str, root: str, on_progress=None,
             if with_mtime and frn in file_mtime:
                 mtimes[full] = _core._ft_to_iso(file_mtime[frn])
         table_out = {"dirs": dirs_out, "files": files_out, "rows": records,
-                     "ext": exts}
+                     "ext": exts, "file_floor_mb": f_floor // (1024 * 1024)}
         if with_mtime:
             table_out["mtimes"] = mtimes
         secs = round(time.time() - t0, 2)

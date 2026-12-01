@@ -3027,7 +3027,7 @@ function showFullView() {
  *   * 其余情况（没扫过 / 扫完了想重扫）→ **直接发起扫描**。常规清理并入
  *     本页后这个按钮不再承担切页职责，就是纯粹的「（重新）扫描本盘」。
  */
-async function startFullScan() {
+async function startFullScan(forceRescan = false) {
   // 常规清理并入本页后，这个按钮就是纯粹的「（重新）扫描本盘」；
   // 正在扫：同一盘且同一深度就只切到概览，别重复发请求；换了盘或换了扫描
   // 层数换了则作废旧扫描、立即按新参数开扫。
@@ -3035,7 +3035,7 @@ async function startFullScan() {
   const minMb = Math.max(0, Math.min(10240, parseInt($("fsMinSel")?.value, 10) || 0));
   // 结果缓存命中：同一个盘、同一层数与过滤门槛、10 分钟内 → 直接展示，不重扫
   const hit = FS_CACHE.get(drive);
-  if (hit && hit.depth === depth && hit.minMb === minMb && Date.now() - hit.at < FS_CACHE_TTL) {
+  if (!forceRescan && hit && hit.depth === depth && hit.minMb === minMb && Date.now() - hit.at < FS_CACHE_TTL) {
     FS = hit.fs;
     fsStack = [];
     selPaths.clear();          // 新树新路径：按路径勾选作废
@@ -3142,7 +3142,8 @@ async function startFullScan() {
   poll();
   try {
     const r = await apiJSON(`${API}/__oc__/overview?drive=${drive}`
-                                 + `&depth=${depth}&min_mb=${minMb}&lang=${langParam()}`,
+                                 + `&depth=${depth}&min_mb=${minMb}`
+                                 + `${forceRescan ? "&force=1" : ""}&lang=${langParam()}`,
                                  { signal: ac.signal });
     if (r.error) throw new Error(r.error);
     FS = r;
@@ -4650,7 +4651,7 @@ async function showPartition(it) {
 
 /* ==================== 事件 ==================== */
 $("btnScan").addEventListener("click", () => scan());
-$("btnFullScan").addEventListener("click", () => startFullScan());
+$("btnFullScan").addEventListener("click", () => startFullScan(true));
 /* 扫描层数（2026-10-14 起可自定义 1~5，默认 2 层）：
    记住上次选择；旧版本的 "quick"/"deep" 值按 1/2 层换算。 */
 try {

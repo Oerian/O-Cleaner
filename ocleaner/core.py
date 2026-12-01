@@ -1099,8 +1099,9 @@ def _watch_walk_progress(prog_file: str, stop: threading.Event,
             pass
 
 
-def _scan_overview_reported(drive: str, max_depth: int,
-                            min_child_mb: int | None = None) -> dict:
+def _scan_overview_reported(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
+                            min_child_mb: int | None = None,
+                            force: bool = False) -> dict:
     """带进度上报的扫描主体。真正的实现在 _scan_overview_impl()。
 
     拆出来是为了让每条 return 路径（包括报错早退）都能落到 prog_done()，
@@ -1109,7 +1110,8 @@ def _scan_overview_reported(drive: str, max_depth: int,
     letter = (drive or "C").rstrip(":").upper()
     prog_start(letter)
     try:
-        r = _scan_overview_impl(drive, max_depth, min_child_mb=min_child_mb)
+        r = _scan_overview_impl(drive, max_depth, min_child_mb=min_child_mb,
+                                force=force)
     except Exception as e:
         prog_done(False, f"扫描异常：{e}")
         raise
@@ -1131,14 +1133,15 @@ _OVERVIEW_REG_LOCK = threading.Lock()
 
 
 def scan_disk_overview(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
-                       min_child_mb: int | None = None) -> dict:
+                       min_child_mb: int | None = None,
+                       force: bool = False) -> dict:
     letter = (drive or "C").rstrip(":").upper()
     eff_mb = DISK_TREE_MIN_CHILD_MB if min_child_mb is None else max(0, min(int(min_child_mb), 10240))
     with _OVERVIEW_REG_LOCK:
         lock = _OVERVIEW_LOCKS.setdefault(letter, threading.Lock())
     if lock.acquire(blocking=False):
         try:
-            r = _scan_overview_reported(drive, max_depth, min_child_mb=eff_mb)
+            r = _scan_overview_reported(drive, max_depth, min_child_mb=eff_mb, force=force)
             if not r.get("error"):
                 _OVERVIEW_RESULTS[letter] = r
             return r
@@ -1148,10 +1151,10 @@ def scan_disk_overview(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
     # 继续反映那一次扫描，前端轮询的是同一份快照）。
     with lock:
         cached = _OVERVIEW_RESULTS.get(letter)
-    if cached is not None and cached.get("min_child_mb") == eff_mb:
+    if not force and cached is not None and cached.get("min_child_mb") == eff_mb:
         return cached
     # 走到这里说明前一次扫描报错早退或过滤门槛不同：自己重扫一遍。
-    return _scan_overview_reported(drive, max_depth, min_child_mb=eff_mb)
+    return _scan_overview_reported(drive, max_depth, min_child_mb=eff_mb, force=force)
 
 
 # ======================================================================
@@ -1312,7 +1315,8 @@ def _eng_calibrate_mft(letter: str, root: str) -> None:
 
 
 def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
-                        min_child_mb: int | None = None) -> dict:
+                        min_child_mb: int | None = None,
+                        force: bool = False) -> dict:
     """磁盘概览：一次遍历生成整棵占用树，供界面逐层下钻。
 
     三条扫描路径，按适配度与**实测速度**自动选择（2026-11-01 起自研 MFT
@@ -1351,12 +1355,31 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
     mft_ok = IS_WINDOWS and is_admin() and _mft_volume_ntfs(root)
     wiz_ok = _wiz_ok()
     pref = _eng_pref()
-    if pref == "wiztree":
-        try_wiz_first = wiz_ok
-    elif pref == "mft":
-        try_wiz_first = False
-    else:
-        try_wiz_first = wiz_ok and (not mft_ok or not _eng_prefer_mft(letter))
+    if not force:
+        with _lock:
+            cached_wiz = _WIZ_DIRS.get(letter)
+        if cached_wiz and time.time() - cached_wiz.get("at", 0) <= 120:
+            ctbl = cached_wiz.get("table") or {}
+            c_floor = ctbl.get("file_floor_mb")
+            c_eng = cached_wiz.get("engine") or "wiztree"
+            if c_floor is not None and c_floor <= eff_mb and (pref == "auto" or pref == c_eng):
+                table = ctbl
+                engine = c_eng
+                roots, rootfiles, total = _wiztree_raw_nodes(
+                    root, table, depth_cap,
+                    eff_bytes,
+                    DISK_TREE_MIN_DESCEND_RATIO, DISK_TREE_MIN_DESCEND_FLOOR,
+                    DISK_TREE_MAX_PER_DIR, DISK_TREE_MAX_NODES,
+                    DISK_TREE_MAX_DESCENTS)
+                r = {"root": root.lower(), "nodes": roots, "rootfiles": rootfiles,
+                     "total": total, "by_ext": _ext_top(table.get("ext") or {})}
+    if not r:
+        if pref == "wiztree":
+            try_wiz_first = wiz_ok
+        elif pref == "mft":
+            try_wiz_first = False
+        else:
+            try_wiz_first = wiz_ok and (not mft_ok or not _eng_prefer_mft(letter))
 
     def _run_wiztree() -> bool:
         """WizTree 加速路径。成功置 engine="wiztree" 并返回 True。"""
@@ -1439,16 +1462,17 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
             werr = f"MFT 引擎展开失败：{e}"
             return False
 
-    if try_wiz_first:
-        if not _run_wiztree() and mft_ok:
-            _run_mft()
-    elif mft_ok:
-        if not _run_mft() and wiz_ok:
+    if not r:
+        if try_wiz_first:
+            if not _run_wiztree() and mft_ok:
+                _run_mft()
+        elif mft_ok:
+            if not _run_mft() and wiz_ok:
+                _run_wiztree()
+        elif wiz_ok:
             _run_wiztree()
-    elif wiz_ok:
-        _run_wiztree()
-    else:
-        werr = "未安装 WizTree"
+        else:
+            werr = "未安装 WizTree"
     # 加速路径失败不影响可用性，静默回退到 PowerShell；失败原因记在 payload 里
 
     if engine == "mft" and wiz_ok:
