@@ -78,7 +78,14 @@ def focus_existing_window(title_prefix: str = "O-Cleaner") -> bool:
             buf = ctypes.create_unicode_buffer(256)
             if user32.GetWindowTextW(hwnd, buf, 256) > 0:
                 title = buf.value
-                if title.startswith(title_prefix):
+                # Edge/Chrome --app 窗口标题精确等于页面 <title>（不带浏览器后缀），
+                # 避免误匹配标题以 "O-Cleaner" 开头的 IDE/编辑器/普通浏览器标签页。
+                is_oc_title = (
+                    title.startswith(f"{title_prefix} · ")
+                    or title == f"{title_prefix} - Disk Cleaner"
+                    or title == title_prefix
+                )
+                if is_oc_title:
                     cls = ctypes.create_unicode_buffer(128)
                     user32.GetClassNameW(hwnd, cls, 128)
                     if cls.value.startswith("Chrome_WidgetWin_"):

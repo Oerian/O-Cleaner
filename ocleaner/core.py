@@ -4722,26 +4722,19 @@ def main() -> None:
         return
 
     preferred = args.port or int(dcfg.get("app", {}).get("port", 8770))
-    # 单实例守护：绕过系统代理探测默认端口，若已有 O-Cleaner 在运行则直接聚焦/拉起窗口并退出
+    # 单实例守护：先检查是否已有 O-Cleaner 应用窗口（任意端口），再绕过代理探测 /__oc__/ping
     if not args.port and args.wait_free == 0 and not args.no_browser and not getattr(args, "tray", False):
+        if focus_existing_window():
+            return
         try:
             import urllib.request as _ureq
             _opener = _ureq.build_opener(_ureq.ProxyHandler({}))
-            _alive = False
-            for _probe in ("/__oc__/ping", "/__oc__/state"):
-                try:
-                    with _opener.open(f"http://127.0.0.1:{preferred}{_probe}", timeout=1.5) as _resp:
-                        if _resp.status == 200:
-                            _payload = json.loads(_resp.read().decode("utf-8", "ignore") or "{}")
-                            if _payload.get("app") == "O-Cleaner" or "targets" in _payload:
-                                _alive = True
-                                break
-                except Exception:
-                    continue
-            if _alive:
-                if not focus_existing_window():
-                    _open_app_window(f"http://127.0.0.1:{preferred}/")
-                return
+            with _opener.open(f"http://127.0.0.1:{preferred}/__oc__/ping", timeout=1.5) as _resp:
+                if _resp.status == 200:
+                    _payload = json.loads(_resp.read().decode("utf-8", "ignore") or "{}")
+                    if _payload.get("app") == "O-Cleaner":
+                        _open_app_window(f"http://127.0.0.1:{preferred}/")
+                        return
         except Exception:
             pass
     # 一键提权重启：老实例延迟退出让位，新实例在这里等端口真正空出来
