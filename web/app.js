@@ -775,7 +775,8 @@ function _dwRenderTrend(body, dk) {
       "剩余空间趋势从今天开始记录，明天起这里会画出柱状图"))}</div>`;
     return;
   }
-  const showPts = pts.slice(-10);
+  const maxBars = (body.clientWidth || 500) < 460 ? 7 : 10;
+  const showPts = pts.slice(-maxBars);
   const lo0 = Math.min(...showPts.map(p => p.free)), hi0 = Math.max(...showPts.map(p => p.free));
   const loAll = Math.min(...pts.map(p => p.free)), hiAll = Math.max(...pts.map(p => p.free));
   const span = hi0 - lo0;
@@ -800,7 +801,7 @@ function _dwRenderTrend(body, dk) {
       .replace("{min}", fmt(loAll)).replace("{max}", fmt(hiAll)))}</div>`;
 }
 
-/* 清理记录（当前盘）：/__oc__/history 最近 5 次带释放量的清理，60s 缓存 */
+/* 清理记录（当前盘）：/__oc__/history 竖向柱状图，点击柱子直达清理明细弹窗 */
 async function _dwRenderCleanups(body) {
   const now = Date.now();
   if (!_CLEAN_CACHE || now - _CLEAN_AT > 60000) {
@@ -814,6 +815,7 @@ async function _dwRenderCleanups(body) {
   if (_dwWid !== "clean") return;       // 等待期间用户已切走：不覆盖别的组件
   const dk = STATE.disk || {};
   const drv = String(dk.letter || STATE.current_drive || "").trim().toUpperCase();
+  const CUT = 30 * 86400e3;
   const evs = _CLEAN_CACHE
     .map(e => {
       let dv = e.drive || "";
@@ -821,21 +823,54 @@ async function _dwRenderCleanups(body) {
         const m = (e.trigger || "").match(/（([A-Z]):）\s*$/);
         dv = m ? m[1] : "";             // 早期记录没有 drive 字段，从 trigger 补
       }
-      return { t: Date.parse((e.time || "").replace(" ", "T")),
-               freed: +e.freed || 0, drive: dv };
+      const names = (e.results || []).filter(r => r.freed > 0)
+        .map(r => String(r.label || "").replace(/^游戏[：:]\s*/, "")).filter(Boolean);
+      return { rawTime: e.time || "",
+               t: Date.parse((e.time || "").replace(" ", "T")),
+               freed: +e.freed || 0, drive: dv,
+               trigger: e.trigger || "",
+               summary: names.slice(0, 3).join("、") + (names.length > 3 ? ` 等 ${names.length} 项` : "") };
     })
-    .filter(e => e.freed > 0 && isFinite(e.t)
+    .filter(e => e.freed > 0 && isFinite(e.t) && now - e.t <= CUT
                  && e.drive.split(",").includes(drv))
-    .sort((a, b) => b.t - a.t).slice(0, 5);
-  body.innerHTML = evs.length
-    ? `<div class="dwlist">${evs.map(e => {
-        const d = new Date(e.t);
-        const when = `${d.getMonth() + 1}/${d.getDate()} ` +
-          `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-        return `<div class="dwrow"><span>${esc(when)}</span>` +
-          `<span class="dwr freed">-${fmt(e.freed)}</span></div>`;
-      }).join("")}</div>`
-    : `<div class="tvlbl">${esc(t("dw.noClean", "近 30 天本盘暂无清理记录"))}</div>`;
+    .sort((a, b) => a.t - b.t);
+  if (!evs.length) {
+    body.innerHTML = `<div class="tvlbl">${esc(t("dw.noClean", "近 30 天本盘暂无清理记录"))}</div>`;
+    return;
+  }
+  const maxBars = (body.clientWidth || 500) < 460 ? 7 : 8;
+  const showEvs = evs.slice(-maxBars);
+  const hi = Math.max(...showEvs.map(e => e.freed), 1);
+  const total30 = evs.reduce((s, e) => s + e.freed, 0);
+  const max30 = Math.max(...evs.map(e => e.freed), 0);
+  const dayCounts = {};
+  showEvs.forEach(e => {
+    const d = new Date(e.t);
+    const k = `${d.getMonth() + 1}/${d.getDate()}`;
+    dayCounts[k] = (dayCounts[k] || 0) + 1;
+  });
+  body.innerHTML =
+    `<div class="sdchart sdclean">${showEvs.map((e, i) => {
+      const h = Math.max(8, Math.round(e.freed / hi * 100));
+      const d = new Date(e.t);
+      const md = `${d.getMonth() + 1}/${d.getDate()}`;
+      const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+      const lab = dayCounts[md] > 1 ? hm : md;
+      const tip = `${e.rawTime}${e.trigger ? " · " + e.trigger : ""} · -${fmt(e.freed)}${e.summary ? "\n" + e.summary : ""}`;
+      return `<span class="extcol" data-time="${esc(e.rawTime)}" title="${esc(tip)}"` +
+        `${i === showEvs.length - 1 ? ' data-last="1"' : ""}>
+        <span class="extvval">${fmt(e.freed)}</span>
+        <span class="extvbar"><i style="height:${h}%${i === showEvs.length - 1 ? ";opacity:1" : ""}"></i></span>
+        <span class="extvlab">${esc(lab)}</span></span>`;
+    }).join("")}</div>` +
+    `<div class="tvlbl">${esc(t("dw.cleanSummary",
+        "近 30 天本盘清理 {n} 次 · 累计释放 {total} · 单次最高 {max}")
+      .replace("{n}", evs.length)
+      .replace("{total}", fmt(total30))
+      .replace("{max}", fmt(max30)))}</div>`;
+  body.querySelectorAll(".extcol[data-time]").forEach(col => {
+    col.addEventListener("click", () => openHistoryDetail(col.dataset.time));
+  });
 }
 
 /* 类型分布（当前盘）：全盘扫描后用 FS.by_ext 画竖向柱状图（与扫描概览
@@ -2018,6 +2053,7 @@ async function openReceiptsArchive() {
   loadList();
 }
 function renderHistory() {
+  _CLEAN_CACHE = null;
   const hist = STATE.history || [];
   if (!hist.length) { $("history").innerHTML = `<div class="empty">${t("hist.none","暂无记录")}</div>`; return; }
   // 二轮审计方向 1：按目录名 / 时间 / 触发方式过滤（回答「上周删没删过某文件夹」）
@@ -2033,23 +2069,31 @@ function renderHistory() {
     return;
   }
   $("history").innerHTML = shown.map(h => {
-    const names = (h.results || []).filter(r => r.freed > 0).map(r => r.label);
+    const names = (h.results || []).filter(r => r.freed > 0)
+      .map(r => String(r.label || "").replace(/^游戏[：:]\s*/, "")).filter(Boolean);
     const fails = (h.results || []).filter(r => r.failed > 0)
       .map(r => t("hist.lockedN","{label}（{n} 项被占用）").replace("{label}", r.label).replace("{n}", r.failed));
-    return `<div class="logrow">
-      <div class="t"><span>${esc(h.time)} · ${esc(h.trigger || "")}</span>
-        <span class="freed">${t("hist.freed","释放 {v}").replace("{v}", esc(h.freed_h || fmt(h.freed)))}</span>
-        <a href="javascript:void(0)" class="rcpt" data-d="${esc(h.time)}"
-           title="${t("hist.detailTitle","逐项查看这次清理删了什么")}">📋 ${t("hist.detailBtn","明细")}</a>
-        <a href="javascript:void(0)" class="rcpt" data-t="${esc(h.time)}"
-           title="${t("hist.receipt","导出本次清理的逐项回执（JSON）")}">⬇ ${t("hist.receiptBtn","回执")}</a></div>
-      <div class="d">${names.length ? esc(names.join("、")) : t("hist.nothing","没有可清理的内容")}</div>
-      ${fails.length ? `<div class="d failed">${t("hist.skipped","跳过：")}${esc(fails.join("、"))}</div>` : ""}
+    const titleMain = names.length ? names.join("、") : (h.trigger || t("hist.nothing","没有可清理的内容"));
+    const shortTime = String(h.time || "").slice(5, 16); // MM-DD HH:MM
+    const fullTip = `${h.time || ""}${h.trigger ? " · " + h.trigger : ""}\n${titleMain}`
+      + (fails.length ? `\n${t("hist.skipped","跳过：")}${fails.join("、")}` : "");
+    return `<div class="logrow logrow-one" title="${esc(fullTip)}">
+      <span class="lr-main" data-d="${esc(h.time)}">
+        <span class="lr-name">${esc(titleMain)}</span>
+        <span class="lr-time">${esc(shortTime)}</span>
+      </span>
+      <span class="lr-freed">${esc(h.freed_h || fmt(h.freed))}</span>
+      <span class="lr-acts">
+        <button type="button" class="rcpt-btn rcpt" data-d="${esc(h.time)}"
+           title="${t("hist.detailTitle","逐项查看这次清理删了什么")}">${t("hist.detailBtn","明细")}</button>
+        <button type="button" class="rcpt-btn rcpt" data-t="${esc(h.time)}"
+           title="${t("hist.receipt","导出本次清理的逐项回执（JSON）")}">${t("hist.receiptBtn","回执")}</button>
+      </span>
     </div>`;
   }).join("");
-  [...document.querySelectorAll("#history .rcpt")].forEach(a =>
-    a.addEventListener("click", () =>
-      a.dataset.d ? openHistoryDetail(a.dataset.d) : exportReceipt(a.dataset.t)));
+  [...document.querySelectorAll("#history .lr-main, #history .rcpt")].forEach(el =>
+    el.addEventListener("click", () =>
+      el.dataset.d ? openHistoryDetail(el.dataset.d) : exportReceipt(el.dataset.t)));
 }
 
 /* 二轮审计方向 1：清理记录明细弹窗 —— 逐项可读表格，回答「到底删没删某个文件夹」 */
@@ -2071,16 +2115,19 @@ async function openHistoryDetail(timeStr) {
         <div class="t"><b>${esc(r.label || "")}</b>
           <span class="freed">${r.freed > 0 ? fmt(r.freed) : ""}</span>
           ${r.trashed ? tr(1) : ""}
-          ${r.trashed && r.path ? `<a href="javascript:void(0)" class="rcpt hd-rest"
-             data-p="${esc(r.path)}">${t("hist.restore", "↩ 从回收站还原")}</a>` : ""}</div>
+          ${r.trashed && r.path ? `<button type="button" class="rcpt-btn rcpt hd-rest"
+             data-p="${esc(r.path)}">${t("hist.restore", "↩ 从回收站还原")}</button>` : ""}</div>
         <div class="d" style="word-break:break-all">${esc(r.path || "")}</div>
         ${r.error ? `<div class="d failed">${esc(r.error)}</div>` : ""}
         ${(r.skipped || []).length ? `<div class="d failed">${t("hist.skipped","跳过：")}${esc((r.skipped || []).join("、"))}</div>` : ""}
       </div>`).join("")
       : `<div class="empty">${t("hist.receiptNone", "找不到这条记录的完整数据")}</div>`}
-    <div style="text-align:right;padding-top:10px">
+    <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:10px">
+      ${e && !e.error ? `<button class="tiny ghost" id="hdExport">${t("hist.receiptBtn", "回执")}</button>` : ""}
       <button class="tiny" id="hdClose">${t("cc.close", "关闭")}</button></div></div>`;
   $("hdClose").addEventListener("click", closeModal);
+  const expBtn = $("hdExport");
+  if (expBtn) expBtn.addEventListener("click", () => exportReceipt(timeStr));
   [...document.querySelectorAll("#modal .hd-rest")].forEach(a =>
     a.addEventListener("click", async () => {
       const rr = await apiJSON(`${API}/__oc__/recycle-restore`, {

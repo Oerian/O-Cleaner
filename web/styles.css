@@ -460,9 +460,6 @@
   .tv{display:flex;align-items:flex-end;justify-content:center;gap:6px;height:130px;
       border-bottom:1px solid var(--line);padding:0 2px 3px}
   .tvlbl{color:var(--dim2);font-size:11px;margin-top:4px}
-  .dwlist{display:flex;flex-direction:column;gap:5px;margin-top:4px}
-  .dwrow{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--dim)}
-  .dwrow .dwr{font-variant-numeric:tabular-nums}
 
   /* 柱状图：柱上直接显示文件名 */
   .vchart{display:flex;flex-direction:column;gap:8px;margin-top:4px}
@@ -599,12 +596,16 @@
      #modal 运行时重挂进 anHost —— 面板化呈现，状态随视图保留 */
   /* 磁盘卡三页签（趋势/清理记录/类型分布）展开后统一对齐基线 */
   #dwBody{width:100%;min-height:126px;max-width:100%;overflow:hidden}
-  .sdchart{display:flex;align-items:flex-end;gap:8px;height:122px;max-width:100%;box-sizing:border-box;
-    border-bottom:1px solid var(--line);padding:4px 4px 3px;
-    margin:4px 0 4px;flex-wrap:nowrap;overflow-x:auto}
-  .sdchart .extcol{height:100%;flex:1 0 56px;min-width:56px}
-  .sdchart .extcol .extvval{white-space:nowrap}
+  .sdchart{display:flex;align-items:flex-end;gap:6px;height:122px;width:100%;max-width:100%;box-sizing:border-box;
+    border-bottom:1px solid var(--line);padding:4px 2px 3px;
+    margin:4px 0 4px;flex-wrap:nowrap;overflow:hidden}
+  .sdchart .extcol{height:100%;flex:1 1 0;min-width:0;max-width:64px}
+  .sdchart .extcol .extvval,.sdchart .extcol .extvlab{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
   .sdchart .extcol .extvbar{border-bottom:none}
+  .sdchart.sdclean .extcol{cursor:pointer}
+  .sdchart.sdclean .extvbar i{background:linear-gradient(180deg,var(--ok2),var(--ok));opacity:.72}
+  .sdchart.sdclean .extcol[data-last="1"] .extvbar i{opacity:1}
+  .sdchart.sdclean .extcol:hover .extvbar i{opacity:1;filter:brightness(1.08)}
   /* 中线柱状图：中央基线，增长向上暖色/回落向下绿色 */
   .spinechart{display:flex;gap:8px;max-width:100%;overflow-x:auto;margin:12px 0 6px;padding:4px 2px 2px}
   .scol{flex:0 0 84px;width:84px;display:flex;flex-direction:column;align-items:stretch}
@@ -750,8 +751,21 @@
 
   .logrow{border-top:1px solid var(--line);padding:8px 0;font-size:12.5px}
   .logrow:first-of-type{border-top:0;padding-top:0}
-  .logrow .t{color:var(--dim2);font-size:11.5px;display:flex;justify-content:space-between;gap:8px}
+  .logrow .t{color:var(--dim2);font-size:11.5px;display:flex;justify-content:space-between;gap:8px;align-items:center}
   .logrow .d{color:var(--dim);margin-top:3px;overflow-wrap:anywhere}
+  .logrow.logrow-one{display:flex;align-items:center;gap:6px;padding:7px 2px;font-size:12px}
+  .logrow.logrow-one:first-of-type{padding-top:2px}
+  .lr-main{flex:1 1 0;min-width:0;display:flex;align-items:baseline;gap:6px;cursor:pointer}
+  .lr-main:hover .lr-name{color:var(--accent)}
+  .lr-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);font-weight:500}
+  .lr-time{flex:0 0 auto;font-size:11px;color:var(--dim2);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .lr-freed{flex:0 0 auto;font-size:11px;font-weight:600;color:var(--ok-fg);background:var(--ok-bg);
+    border:1px solid var(--ok-bd);border-radius:5px;padding:1px 6px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .lr-acts{flex:0 0 auto;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+  .rcpt-btn{appearance:none;border:1px solid var(--line);background:var(--panel2);color:var(--dim);
+    border-radius:5px;padding:2px 6px;font-size:11px;line-height:1.3;cursor:pointer;white-space:nowrap;
+    text-decoration:none;display:inline-flex;align-items:center;transition:.12s}
+  .rcpt-btn:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
 
   /* ================= 底部栏 =================
      改成 flex 子项（不再 fixed）：body 是 height:100vh 的纵向 flex，

@@ -765,6 +765,7 @@ const I18N_EN = {
   "eng.saved": "Scan engine preference saved: {p}",
   "dw.trend": "Free-space trend", "dw.clean": "Cleanups", "dw.ext": "Type distribution",
   "dw.loading": "Loading…", "dw.noClean": "No cleanups on this drive in the last 30 days",
+  "dw.cleanSummary": "{n} cleanups on this drive · {total} freed · peak {max}",
   "dw.extHint": "Run a full scan on drive {d}: to see the file type distribution here",
   "trend.freePending": "Free-space trend records start today; the bars will appear from tomorrow",
   "trend.tipFree": "Free",
