@@ -81,7 +81,7 @@ def focus_existing_window(title_prefix: str = "O-Cleaner") -> bool:
                 if title.startswith(title_prefix):
                     cls = ctypes.create_unicode_buffer(128)
                     user32.GetClassNameW(hwnd, cls, 128)
-                    if cls.value not in {"OCleanerTray", "ConsoleWindowClass"}:
+                    if cls.value.startswith("Chrome_WidgetWin_"):
                         found.append(hwnd)
                         return False
             return True

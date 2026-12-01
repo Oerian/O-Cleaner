@@ -295,6 +295,14 @@ class Handler(BaseHTTPRequestHandler):
         if self._entry_guards():
             return
         route = self.path.split("?")[0]
+        if route == "/__oc__/ping":
+            return self._json({
+                "ok": True, "app": "O-Cleaner",
+                "version": _core.APP_VERSION, "pid": os.getpid(),
+            })
+        self.server._last_seen = time.monotonic()  # type: ignore[attr-defined]
+        self.server._has_client = True  # type: ignore[attr-defined]
+        self.server._bye_deadline = 0.0  # type: ignore[attr-defined]
         q = self._query()
         if route in ("/", "/index.html"):
             try:
@@ -542,6 +550,14 @@ class Handler(BaseHTTPRequestHandler):
         if self._deny_csrf():
             return
         route = self.path.split("?")[0]
+        if route == "/__oc__/bye":
+            self.server._bye_deadline = time.monotonic() + 3.0  # type: ignore[attr-defined]
+            return self._json({"ok": True})
+        self.server._last_seen = time.monotonic()  # type: ignore[attr-defined]
+        self.server._has_client = True  # type: ignore[attr-defined]
+        self.server._bye_deadline = 0.0  # type: ignore[attr-defined]
+        if route == "/__oc__/heartbeat":
+            return self._json({"ok": True})
         body = self._body(32 * 1024 * 1024 if route == "/__oc__/backup/import" else 4 * 1024 * 1024)
         # 请求体坏掉就直说，别让各路由把「空对象」误判成「用户没选任何项」。
         # 所有 POST 都必须带合法 JSON 对象（少数无参路由前端本来就发 {}）。

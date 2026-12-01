@@ -4722,15 +4722,26 @@ def main() -> None:
         return
 
     preferred = args.port or int(dcfg.get("app", {}).get("port", 8770))
-    # 单实例守护：若默认端口已有 O-Cleaner 在运行，直接唤起/聚焦原窗口，不再多开第二个窗口
+    # 单实例守护：绕过系统代理探测默认端口，若已有 O-Cleaner 在运行则直接聚焦/拉起窗口并退出
     if not args.port and args.wait_free == 0 and not args.no_browser and not getattr(args, "tray", False):
         try:
             import urllib.request as _ureq
-            with _ureq.urlopen(f"http://127.0.0.1:{preferred}/__oc__/state", timeout=0.6) as resp:
-                if resp.status == 200:
-                    if not focus_existing_window():
-                        _open_app_window(f"http://127.0.0.1:{preferred}/")
-                    return
+            _opener = _ureq.build_opener(_ureq.ProxyHandler({}))
+            _alive = False
+            for _probe in ("/__oc__/ping", "/__oc__/state"):
+                try:
+                    with _opener.open(f"http://127.0.0.1:{preferred}{_probe}", timeout=1.5) as _resp:
+                        if _resp.status == 200:
+                            _payload = json.loads(_resp.read().decode("utf-8", "ignore") or "{}")
+                            if _payload.get("app") == "O-Cleaner" or "targets" in _payload:
+                                _alive = True
+                                break
+                except Exception:
+                    continue
+            if _alive:
+                if not focus_existing_window():
+                    _open_app_window(f"http://127.0.0.1:{preferred}/")
+                return
         except Exception:
             pass
     # 一键提权重启：老实例延迟退出让位，新实例在这里等端口真正空出来
@@ -4749,8 +4760,30 @@ def main() -> None:
     _BOUND_PORT = port
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     httpd.busy = False  # type: ignore[attr-defined]
+    httpd._last_seen = time.monotonic()  # type: ignore[attr-defined]
+    httpd._has_client = False  # type: ignore[attr-defined]
+    httpd._bye_deadline = 0.0  # type: ignore[attr-defined]
     httpd.daemon_threads = True
     threading.Thread(target=_scheduler_loop, daemon=True).start()
+
+    if getattr(args, "app", False) and not args.no_browser and not getattr(args, "tray", False):
+        def _app_lifecycle_watchdog() -> None:
+            started_at = time.monotonic()
+            while True:
+                time.sleep(1.0)
+                if getattr(httpd, "busy", False):
+                    continue
+                now = time.monotonic()
+                bye_at = getattr(httpd, "_bye_deadline", 0.0)
+                has_client = getattr(httpd, "_has_client", False)
+                last_seen = getattr(httpd, "_last_seen", started_at)
+                if (bye_at > 0.0 and now >= bye_at) or (has_client and now - last_seen > 90.0) or (not has_client and now - started_at > 45.0):
+                    try:
+                        httpd.shutdown()
+                    except Exception:
+                        pass
+                    return
+        threading.Thread(target=_app_lifecycle_watchdog, daemon=True).start()
 
     url = f"http://127.0.0.1:{port}/"
     print()

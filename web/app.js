@@ -7252,6 +7252,19 @@ function _startReconnect() {
   loadSteam();
   // 启动后台常规项扫描（供「可清理项」面板即用，不阻塞下面的全盘扫描）
   scan();
+  // 心跳与关闭通知：--app 模式下关掉窗口后自动退出后台服务，防止残留僵尸进程
+  setInterval(() => {
+    fetch(`${API}/__oc__/heartbeat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    }).catch(() => {});
+  }, 5000);
+  window.addEventListener("pagehide", () => {
+    try {
+      navigator.sendBeacon(`${API}/__oc__/bye`, new Blob(["{}"], { type: "application/json" }));
+    } catch {}
+  });
   // 用户诉求：默认直接进入全盘扫描，无需手动点击「全盘扫描本盘」按钮
   await startFullScan();
 })();
