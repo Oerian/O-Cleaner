@@ -3032,9 +3032,10 @@ async function startFullScan() {
   // 正在扫：同一盘且同一深度就只切到概览，别重复发请求；换了盘或换了扫描
   // 层数换了则作废旧扫描、立即按新参数开扫。
   const depth = Math.min(5, Math.max(1, parseInt($("fsDepthSel").value, 10) || 1));
-  // 结果缓存命中：同一个盘、同一层数、10 分钟内 → 直接展示，不重扫
+  const minMb = Math.max(0, Math.min(10240, parseInt($("fsMinSel")?.value, 10) || 0));
+  // 结果缓存命中：同一个盘、同一层数与过滤门槛、10 分钟内 → 直接展示，不重扫
   const hit = FS_CACHE.get(drive);
-  if (hit && hit.depth === depth && Date.now() - hit.at < FS_CACHE_TTL) {
+  if (hit && hit.depth === depth && hit.minMb === minMb && Date.now() - hit.at < FS_CACHE_TTL) {
     FS = hit.fs;
     fsStack = [];
     selPaths.clear();          // 新树新路径：按路径勾选作废
@@ -3141,11 +3142,11 @@ async function startFullScan() {
   poll();
   try {
     const r = await apiJSON(`${API}/__oc__/overview?drive=${drive}`
-                                 + `&depth=${depth}&lang=${langParam()}`,
+                                 + `&depth=${depth}&min_mb=${minMb}&lang=${langParam()}`,
                                  { signal: ac.signal });
     if (r.error) throw new Error(r.error);
     FS = r;
-    FS_CACHE.set(fsScanDrive, { fs: r, depth, at: Date.now() });
+    FS_CACHE.set(fsScanDrive, { fs: r, depth, minMb, at: Date.now() });
     selPaths.clear();     // 新树新路径：上一棵树的按路径勾选全部作废
     buildKidsIndex();     // 预先按父路径归拢，下钻与「本层」视图都靠它
     fsMode = "biggest";
@@ -4659,6 +4660,47 @@ try {
 } catch (e) { /* 存储不可用就算了 */ }
 $("fsDepthSel").addEventListener("change", () => {
   try { localStorage.setItem("oc-fs-depth", $("fsDepthSel").value); } catch (e) {}
+});
+function applyFsMinValue(val) {
+  const sel = $("fsMinSel");
+  if (!sel) return;
+  const n = Math.max(0, Math.min(10240, parseInt(val, 10)));
+  if (!Number.isFinite(n)) return;
+  const s = String(n);
+  if (![...sel.options].some(o => o.value === s)) {
+    const opt = document.createElement("option");
+    opt.value = s;
+    opt.textContent = lang === "en" ? `Filter: <${s} MB` : `过滤：<${s} MB`;
+    const customOpt = [...sel.options].find(o => o.value === "custom");
+    sel.insertBefore(opt, customOpt || null);
+  }
+  sel.value = s;
+}
+let _lastMinMb = "50";
+try {
+  const savedMin = localStorage.getItem("oc-fs-minmb");
+  if (savedMin !== null && /^\d+$/.test(savedMin)) {
+    applyFsMinValue(savedMin);
+    _lastMinMb = String(Math.max(0, Math.min(10240, parseInt(savedMin, 10))));
+  }
+} catch (e) {}
+if ($("fsMinSel")) $("fsMinSel").addEventListener("change", async () => {
+  const sel = $("fsMinSel");
+  if (sel.value === "custom") {
+    const raw = await uiPrompt(
+      t("filter.prompt", "输入全盘扫描最小体积门槛（MB，0 表示不过滤，上限 10240）"),
+      _lastMinMb
+    );
+    if (raw === null || !/^\d+$/.test(raw.trim())) {
+      sel.value = _lastMinMb;
+      return;
+    }
+    applyFsMinValue(raw.trim());
+  }
+  _lastMinMb = sel.value;
+  try { localStorage.setItem("oc-fs-minmb", _lastMinMb); } catch (e) {}
+  FS_CACHE.delete(drive);
+  startFullScan();
 });
 /* 扫描引擎偏好（2026-11-03）：auto=谁快用谁（缺省 WizTree 在先）；
    wiztree/mft 强制固定。选择存后端 config/engine_speed.json（跨会话），

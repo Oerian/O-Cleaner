@@ -88,6 +88,16 @@
       <option value="4" data-i18n="depth.4">4 层</option>
       <option value="5" data-i18n="depth.5">5 层（最慢）</option>
     </select>
+    <select id="fsMinSel" style="width:auto"
+            title="全盘扫描最小体积过滤门槛（低于该值的目录或文件不进入占用树）"
+            data-i18n-title="filter.title">
+      <option value="50" selected data-i18n="filter.50">过滤：&lt;50 MB（默认）</option>
+      <option value="0" data-i18n="filter.0">不过滤（含空目录）</option>
+      <option value="10" data-i18n="filter.10">过滤：&lt;10 MB</option>
+      <option value="100" data-i18n="filter.100">过滤：&lt;100 MB</option>
+      <option value="500" data-i18n="filter.500">过滤：&lt;500 MB</option>
+      <option value="custom" data-i18n="filter.custom">自定义 (MB)…</option>
+    </select>
     <span class="tb-sep"></span>
     <button id="btnDense" data-i18n="btn.dense">紧凑模式</button>
     <button id="btnAll" data-i18n="btn.all">全选</button>

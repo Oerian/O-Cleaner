@@ -505,8 +505,15 @@ class Handler(BaseHTTPRequestHandler):
                 depth = int(q.get("depth") or _core.DISK_TREE_MAX_DEPTH)
             except ValueError:
                 return self._json({"error": "depth 必须是整数"}, 400)
+            min_mb = None
+            if q.get("min_mb") not in (None, ""):
+                try:
+                    min_mb = max(0, min(int(q.get("min_mb")), 10240))
+                except ValueError:
+                    return self._json({"error": "min_mb 必须是整数"}, 400)
             try:
-                r = _core.scan_disk_overview(letter, max(1, min(depth, 6)))
+                r = _core.scan_disk_overview(
+                    letter, max(1, min(depth, 6)), min_child_mb=min_mb)
             except Exception as e:
                 print(f"[overview] 扫描线程异常退出：{type(e).__name__}: {e}",
                       file=sys.stderr)

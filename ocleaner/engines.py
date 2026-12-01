@@ -389,7 +389,8 @@ def _wiztree_children(dirs: dict[str, int], path: str, limit: int = 60) -> list[
     out.sort(key=lambda x: -x["size"])
     return out[:limit]
 
-def _wiztree_parse(csv_path: str, on_progress=None) -> dict:
+def _wiztree_parse(csv_path: str, on_progress=None,
+                   file_floor_mb: int | None = None) -> dict:
     """解析 WizTree CSV，返回 {"dirs": {路径:体积}, "files": {父目录:[(名,大小)]}, "rows": n}。
 
     为什么要连「直接文件」也存下来：原来那套展开逻辑每层会同时列出**子目录与大文件**
@@ -412,7 +413,8 @@ def _wiztree_parse(csv_path: str, on_progress=None) -> dict:
     dirs: dict[str, int] = {}
     files: dict[str, list] = {}
     exts: dict[str, list] = {}
-    floor = max(0, int(_core.DISK_TREE_MIN_CHILD_MB)) * 1024 * 1024
+    floor = max(0, int(_core.DISK_TREE_MIN_CHILD_MB
+                       if file_floor_mb is None else file_floor_mb)) * 1024 * 1024
     n = 0
     try:
         total_bytes = max(1, os.path.getsize(csv_path))

@@ -1099,7 +1099,8 @@ def _watch_walk_progress(prog_file: str, stop: threading.Event,
             pass
 
 
-def _scan_overview_reported(drive: str, max_depth: int) -> dict:
+def _scan_overview_reported(drive: str, max_depth: int,
+                            min_child_mb: int | None = None) -> dict:
     """带进度上报的扫描主体。真正的实现在 _scan_overview_impl()。
 
     拆出来是为了让每条 return 路径（包括报错早退）都能落到 prog_done()，
@@ -1108,7 +1109,7 @@ def _scan_overview_reported(drive: str, max_depth: int) -> dict:
     letter = (drive or "C").rstrip(":").upper()
     prog_start(letter)
     try:
-        r = _scan_overview_impl(drive, max_depth)
+        r = _scan_overview_impl(drive, max_depth, min_child_mb=min_child_mb)
     except Exception as e:
         prog_done(False, f"扫描异常：{e}")
         raise
@@ -1129,13 +1130,15 @@ _OVERVIEW_RESULTS: dict = {}
 _OVERVIEW_REG_LOCK = threading.Lock()
 
 
-def scan_disk_overview(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH) -> dict:
+def scan_disk_overview(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
+                       min_child_mb: int | None = None) -> dict:
     letter = (drive or "C").rstrip(":").upper()
+    eff_mb = DISK_TREE_MIN_CHILD_MB if min_child_mb is None else max(0, min(int(min_child_mb), 10240))
     with _OVERVIEW_REG_LOCK:
         lock = _OVERVIEW_LOCKS.setdefault(letter, threading.Lock())
     if lock.acquire(blocking=False):
         try:
-            r = _scan_overview_reported(drive, max_depth)
+            r = _scan_overview_reported(drive, max_depth, min_child_mb=eff_mb)
             if not r.get("error"):
                 _OVERVIEW_RESULTS[letter] = r
             return r
@@ -1145,10 +1148,10 @@ def scan_disk_overview(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH) -> dict
     # 继续反映那一次扫描，前端轮询的是同一份快照）。
     with lock:
         cached = _OVERVIEW_RESULTS.get(letter)
-    if cached is not None:
+    if cached is not None and cached.get("min_child_mb") == eff_mb:
         return cached
-    # 走到这里说明前一次扫描报错早退（没留结果）：自己重扫一遍。
-    return _scan_overview_reported(drive, max_depth)
+    # 走到这里说明前一次扫描报错早退或过滤门槛不同：自己重扫一遍。
+    return _scan_overview_reported(drive, max_depth, min_child_mb=eff_mb)
 
 
 # ======================================================================
@@ -1308,7 +1311,8 @@ def _eng_calibrate_mft(letter: str, root: str) -> None:
 
 
 
-def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH) -> dict:
+def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
+                        min_child_mb: int | None = None) -> dict:
     """磁盘概览：一次遍历生成整棵占用树，供界面逐层下钻。
 
     三条扫描路径，按适配度与**实测速度**自动选择（2026-11-01 起自研 MFT
@@ -1331,6 +1335,8 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH) -> dic
         return {"error": f"盘符 {letter}: 不存在", "nodes": []}
 
     depth_cap = max(1, min(max_depth, 6))
+    eff_mb = DISK_TREE_MIN_CHILD_MB if min_child_mb is None else max(0, min(int(min_child_mb), 10240))
+    eff_bytes = eff_mb * 1024 * 1024
     engine = "powershell"
     table: dict | None = None
     r: dict = {}
@@ -1366,12 +1372,13 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH) -> dic
                 csv_path,
                 on_progress=lambda frac: prog_set(
                     "parse", "正在解析 MFT 明细"
-                            f"（{int(frac * 100)}%）", 14 + 56 * frac))
+                            f"（{int(frac * 100)}%）", 14 + 56 * frac),
+                file_floor_mb=eff_mb)
             parsed = time.time() - t0
             prog_set("tree", "正在按体积展开目录树", 72)
             roots, rootfiles, total = _wiztree_raw_nodes(
                 root, table, depth_cap,
-                DISK_TREE_MIN_CHILD_MB * 1024 * 1024,
+                eff_bytes,
                 DISK_TREE_MIN_DESCEND_RATIO, DISK_TREE_MIN_DESCEND_FLOOR,
                 DISK_TREE_MAX_PER_DIR, DISK_TREE_MAX_NODES,
                 DISK_TREE_MAX_DESCENTS)
@@ -1401,6 +1408,7 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH) -> dic
         nonlocal engine, table, r, werr
         mft_tbl, mft_info = _mft_build_table(
             letter, root, ext_stats=True,
+            file_floor_mb=eff_mb,
             on_progress=lambda frac: prog_set(
                 "mft", f"正在直读 {letter}: 盘的 MFT（MFT 引擎，"
                        f"{int(frac * 100)}%）", 8 + 62 * frac))
@@ -1411,7 +1419,7 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH) -> dic
             prog_set("tree", "正在按体积展开目录树", 72)
             roots, rootfiles, total = _wiztree_raw_nodes(
                 root, mft_tbl, depth_cap,
-                DISK_TREE_MIN_CHILD_MB * 1024 * 1024,
+                eff_bytes,
                 DISK_TREE_MIN_DESCEND_RATIO, DISK_TREE_MIN_DESCEND_FLOOR,
                 DISK_TREE_MAX_PER_DIR, DISK_TREE_MAX_NODES,
                 DISK_TREE_MAX_DESCENTS)
@@ -1466,7 +1474,7 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH) -> dic
         script = (PS_TREE_WALK
                   .replace("__ROOT__", _ps_sq(root))
                   .replace("__PROGFILE__", _ps_sq(prog_file))
-                  .replace("__MINCHILD__", str(DISK_TREE_MIN_CHILD_MB * 1024 * 1024))
+                  .replace("__MINCHILD__", str(eff_bytes))
                   .replace("__RATIO__", repr(DISK_TREE_MIN_DESCEND_RATIO))
                   .replace("__FLOOR__", str(DISK_TREE_MIN_DESCEND_FLOOR))
                   .replace("__MAXDEPTH__", str(depth_cap))
@@ -1807,7 +1815,8 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH) -> dic
         "node_count": len(nodes),
         "scanned_total": int(r.get("total") or 0),
         "scanned_total_h": human(int(r.get("total") or 0)),
-        "min_child_h": human(DISK_TREE_MIN_CHILD_MB * 1024 * 1024),
+        "min_child_h": human(eff_bytes),
+        "min_child_mb": eff_mb,
         "max_depth": max_depth,
         "disk": disk,
         "scan_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
