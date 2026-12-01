@@ -3281,11 +3281,9 @@ function renderOverview() {
             .replace("{n}", Number(FS.engine_rows).toLocaleString())
             .replace("{s}", String(FS.engine_secs))
         : esc(FS.engine_note || "")}</span>
-      ${FS.engine === "wiztree"
-        ? t("fs.wiztreeNote","<span>借本机已装的 WizTree 读 MFT，比逐目录递归快；不安装、不修改它。</span>")
-        : FS.engine === "mft"
-        ? t("fs.mftOwnNote","<span>MFT 直读引擎：管理员权限下直接解析 NTFS 主文件表，无需外部工具、无临时文件。</span>")
-        : t("fs.psHint","<span>当前用 PowerShell 递归扫描（最慢）：未安装 WizTree 且未提权。点右上「一键提权重启」后可用 MFT 引擎（最快），或安装 WizTree 加速。</span>")}
+      ${FS.engine !== "wiztree" && FS.engine !== "mft"
+        ? t("fs.psHint","<span>未提权且未安装 WizTree</span>")
+        : ""}
     </div>` : ""}
     <div style="margin-top:15px;padding-top:13px;border-top:1px solid var(--line)">
       <div style="color:var(--dim2);font-size:11.5px;margin-bottom:3px">
