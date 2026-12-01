@@ -1,27 +1,29 @@
 # O-Cleaner 完整交接文档与需求规格书
 
-> **文档版本**：v2.16（本文最后更新 2026-11-17；对应应用版本 v2.16，tag `v2.16`，GitHub Release 含分发包）
+> **文档版本**：v2.18（本文最后更新 2026-12-01；对应应用版本 v2.18，Release `v2.18` 含便携版与免安装分发包）
 > **项目定位**：Windows 原生、本地零第三方依赖的磁盘清理与空间占用查看工具。
 > **代码仓库**：`github.com/Oerian/O-Cleaner`（公开），`main` 分支，CI 已接入（快慢两级）。
-> **分发包**：由 `tools/make_package.py` 生成（内存打包，无暂存目录；版本号 import 自 `app.APP_VERSION`），输出到 `dist\O-Cleaner-<版本>.zip`；免安装版由 `tools/make_exe.py` 生成。
+> **分发包**：由 `tools/make_package.py` 生成（内存打包，无暂存目录；版本号 import 自 `ocleaner.core.APP_VERSION`），输出到 `dist\O-Cleaner-<版本>.zip`；免安装版由 `tools/make_exe.py` 生成。
 
 ## 零、接手快速通道（先读这个）
 
-- **跑起来**：双击 `启动 O-Cleaner.bat`（需系统已装 Python 3.8+），或解压免安装包直接运行；浏览器自动打开本地页面。
+- **跑起来**：双击 `O-Cleaner.exe` 或 `启动 O-Cleaner.bat`（需系统已装 Python 3.8+），或解压免安装包直接运行；Edge/Chrome `--app` 窗口自动打开本地界面（关闭窗口后 `--app` 后台服务自动退出）。
 - **跑门禁**（改动后依次执行，详见第六节）：
   ```bash
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools\fix-encoding.ps1 -Check
+  python -X utf8 tools/check_undefined.py
   python -X utf8 tools/lint_rules.py --strict
-  python -X utf8 tools/_lint_selftest.py
+  python -X utf8 tools/audit_dead.py --strict-i18n
   python -X utf8 tools/guard_matrix.py      # 删除护栏 50 项矩阵 + 规则单元自检，秒级，动护栏前必跑
-  python -X utf8 tools/selftest.py          # 条数依环境浮动，失败 0 即绿；受管 shell 里会被宿主的删除配额钩子掐断（见第六节 1），权威验证走 CI
-  node tools/cdp_check.js http://127.0.0.1:<PORT>   # 需先启动 app.py，必须显式传 URL
-  python -m pyflakes app.py tools/*.py      # Python 改动的前置检查（py_compile 抓不到死导入/未定义名）
+  python -X utf8 tools/unit_test.py         # 单元测试（当前 89 项，失败 0 即绿）
+  python -X utf8 tools/selftest.py          # 条数依环境浮动，失败 0 即绿
+  node tools/cdp_check.js http://127.0.0.1:<PORT>   # 需先以 --port <PORT> --no-browser 启动服务
   ```
-- **当前状态快照**（2026-11-17，应用版本 v2.16，tag `v2.16`，HEAD `44136c6`）：
-  - `main` 已推送并打 tag `v2.16`，GitHub Release 已发布（含分发包 `O-Cleaner-v2.16.zip`，应用内「检查更新」闭环可提示升级）。
-  - 本机门禁终态（2026-11-17）：`py_compile` PASS / pyflakes 0 / `check_undefined.py` 61 个跨模块符号全可达 / `lint_rules.py --strict` 0 错 0 警 / **`guard_matrix.py` 50 项 + 规则单元自检** / 编码契约全符 / `unit_test.py` 24 通过 0 失败 / `selftest.py` 595 通过 0 失败 6 跳过 / CI（快慢两级）全绿。
-  - 分发产物：`dist/O-Cleaner-v2.16.zip`（便携版）；发布走 **GitHub Releases**（tag + zip + 说明）。
-  - 剩余规划内任务：**无既定未完项**。v2.8 → v2.16 的完整演进见第一节 REQ-22 ~ REQ-30 与第十节版本演进总览。
+- **当前状态快照**（2026-12-01，应用版本 v2.18，HEAD `61d3333`）：
+  - `main` 已推送并更新 GitHub Release `v2.18`（含 `O-Cleaner-v2.18.zip` 与 `O-Cleaner-v2.18-win64-embed.zip`）。
+  - 本机门禁终态（2026-12-01）：`fix-encoding.ps1 -Check` PASS / `node --check` PASS / `check_undefined.py` 305 个跨模块符号全可达 / `lint_rules.py --strict` 0 错 0 警 / `audit_dead.py --strict-i18n` 0 死 CSS / **`guard_matrix.py` 50/50** / `unit_test.py` 89/89 / `selftest.py` 595 通过 0 失败 6 跳过 / `cdp_check.js` 136 通过 0 失败 4 跳过。
+  - 分发产物：`dist/O-Cleaner-v2.18.zip`（70 条目，便携版）、`dist/O-Cleaner-v2.18-win64-embed.zip`（免安装版）。
+  - 特别说明：**Studio Mode（液态玻璃新 UI）已暂停并回滚**至经典 UI 基线，实验源码完整归档于 git 分支 `archive/studio-ui-v1`，后续可在此基础上继续打磨。
 - **四条最容易踩的纪律**：
   1. 提交说明首行只写「这次改动做了什么」，不写评价性文字、不写 `[ci]`（详见第六节第 13 条）；
   2. 断言总数依环境浮动且持续增长，文档/CI/提交说明**一律不写死数字**，判定标准是「失败 0」；
@@ -2085,3 +2087,19 @@ SECURITY 该处表述未动。
 - **大文件与重复文件交互修复**：`openBigFiles()` 改用 `#bfRows` 事件委托修复过滤重绘后勾选与「打开位置」失效，增加匹配计数 `#bfMatchHint`、一键重置 `#bfReset`、40 组分页 `#bfMore` 与 EN 词条（`bf.matched` / `bf.reset` / `bf.more`）；`openDupFiles()` 全选与预设跳过隐藏分组并同步分组半选态。
 - **跨设备、无障碍与快捷键**：新增 `/` 快捷聚焦搜索/筛选框、`@media (hover:none),(pointer:coarse)` 下默认展示 `.ract` 行内操作、`:focus-visible` 焦点环、扩展 `prefers-reduced-motion:reduce`、弹窗遮罩模糊/滚动隔离与 `max-width:600px` 窄屏适配；移除未引用 `#syncBox`。
 - **测试同步与补强**：`tools/unit_test.py` 新增 5 项 HTTP 路由参数校验与边界测试（49/49）；`tools/cdp_check.js` 同步已移除的 `#gameTrendBox` 断言并增强大文件过滤/重置/勾选委托验证（134/134 通过，5 跳过）。
+
+**v2.18 演进与交付（2026-11-28 ~ 2026-12-01，HEAD `61d3333`）**——
+- **全量安全与编码审计修复**：`unit_test.py` 扩充至 89 项（覆盖编码契约、DPAPI、SSRF 防护、MFT C 聚合、DISM 计容、WinVerifyTrust 验签污染隔离等），`guard_matrix.py` 50/50 持续全绿。
+- **Studio Mode（液态玻璃 UI）探索与暂停归档**：完成纯透明/磨砂玻璃材质与真实物理折射实验后，按用户要求暂停 Studio Mode 并回滚至经典 UI 基线（`2dfa24c`），实验分支完整归档于 `archive/studio-ui-v1` 供后续继续打磨。
+- **清理确认与护栏边界重构（`b46e8b4` / `db17ebf`）**：移除冗余红色风险警告框、高风险红标、`dgRiskRemember` 勾选框与免责声明；用户显式勾选即作为确认，允许安全移入回收站。
+- **单实例窗口聚焦与防僵尸进程生命周期（`db17ebf` / `1c5ebf2` / `2de8486`）**：
+  1. `tray.py` `focus_existing_window()` 限定只匹配 `Chrome_WidgetWin_` 类名与精确的 `O-Cleaner · ` / `O-Cleaner - Disk Cleaner` 标题，防止误匹配 IDE 或资源管理器窗口；托盘菜单复用已有窗口。
+  2. `core.py` 单实例探测改用 `ProxyHandler({})` 绕过本地代理并探测轻量端点 `GET /__oc__/ping`（跳过旧版僵尸端口）。
+  3. 新增 `--app` 生命周期守护：`web/app.js` 每 5 秒上报 `POST /__oc__/heartbeat` 并在 `pagehide` 发送 `POST /__oc__/bye`，`core.py` `_app_lifecycle_watchdog` 在关窗 3 秒宽限后自动 `httpd.shutdown()` 退出，彻底杜绝后台 `pythonw.exe` 僵尸进程堆积。
+- **AI 风格冗余小字全局清理（`db17ebf` / `19698a8`）**：清空 `drives.json` `tagline`，隐藏 `#tag`，移除运行环境自检与 `.enginebar` 中的长篇解释小字。
+- **最近清理记录单行化与图表重构（`23c4058`）**：
+  1. 右侧栏 `#history` 重构为单行紧凑布局（`.logrow-one`），释放量改用绿色胶囊标签 `.lr-freed`，「明细」「回执」改用 `.rcpt-btn` 胶囊按钮消除折行与下划线，点击整行或按钮均可打开明细弹窗（内置一键导出回执）。
+  2. 磁盘卡「清理记录」页签（`_dwRenderCleanups`）由纯文本列表重构为可点击的绿色渐变竖向柱状图（`.sdchart.sdclean`），点击柱子直达清理明细弹窗；「剩余空间趋势」与 `.sdchart` 彻底取消横向滚动（`overflow: hidden` + 自适应柱宽与点数 7~10 条）。
+- **全盘扫描自定义过滤门槛与速度深度优化（`91f62bf` / `1ac1959` / `61d3333`）**：
+  1. 顶部工具栏新增 `#fsMinSel`（`50 MB 默认` / `不过滤（含空目录）0 MB` / `10/100/500 MB` / `自定义 0~10240 MB`），打通 `server.py` `/__oc__/overview?min_mb=` → `core.py` → `engines.py` 三引擎链路，使空目录（如 `0 B` 目录）也可在需要时扫出。
+  2. 优化 `_wiztree_parse`（4 MB 读缓冲、移除每行 `.encode()` 与 `os.path.normpath()`、内联扩展名统计，71.4 万行解析由 `1.159s` 降至 `0.654s`）；支持 120 秒内复用内存 `_WIZ_DIRS` 索引表（切换层数/过滤耗时降至 `0.24s`）；新增空闲多盘后台静默预热（`prewarm=1` + `_PROG_QUIET` 隔离，切盘秒开）。
