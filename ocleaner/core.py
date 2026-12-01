@@ -1041,7 +1041,12 @@ _SCAN_PROG: dict = {"active": False}
 _PROG_LOCK = threading.Lock()
 
 
+_PROG_QUIET = threading.local()
+
+
 def prog_start(drive: str) -> None:
+    if getattr(_PROG_QUIET, "on", False):
+        return
     with _PROG_LOCK:
         _SCAN_PROG.clear()
         _SCAN_PROG.update({"active": True, "drive": drive, "phase": "prepare",
@@ -1052,6 +1057,8 @@ def prog_start(drive: str) -> None:
 def prog_set(phase: str, text: str, pct: float,
              indeterminate: bool = False) -> None:
     """更新当前阶段。pct 是**整体**进度（0-100），不是阶段内进度。"""
+    if getattr(_PROG_QUIET, "on", False):
+        return
     with _PROG_LOCK:
         if not _SCAN_PROG.get("active"):
             return
@@ -1062,6 +1069,8 @@ def prog_set(phase: str, text: str, pct: float,
 
 
 def prog_done(ok: bool, text: str = "") -> None:
+    if getattr(_PROG_QUIET, "on", False):
+        return
     with _PROG_LOCK:
         _SCAN_PROG.update({"active": False, "phase": "done" if ok else "error",
                            "text": text or ("扫描完成" if ok else "扫描失败"),
@@ -1134,18 +1143,22 @@ _OVERVIEW_REG_LOCK = threading.Lock()
 
 def scan_disk_overview(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
                        min_child_mb: int | None = None,
-                       force: bool = False) -> dict:
+                       force: bool = False,
+                       quiet: bool = False) -> dict:
     letter = (drive or "C").rstrip(":").upper()
     eff_mb = DISK_TREE_MIN_CHILD_MB if min_child_mb is None else max(0, min(int(min_child_mb), 10240))
     with _OVERVIEW_REG_LOCK:
         lock = _OVERVIEW_LOCKS.setdefault(letter, threading.Lock())
     if lock.acquire(blocking=False):
+        prev_q = getattr(_PROG_QUIET, "on", False)
+        _PROG_QUIET.on = bool(quiet)
         try:
             r = _scan_overview_reported(drive, max_depth, min_child_mb=eff_mb, force=force)
             if not r.get("error"):
                 _OVERVIEW_RESULTS[letter] = r
             return r
         finally:
+            _PROG_QUIET.on = prev_q
             lock.release()
     # 已有同盘扫描在跑：等它结束，复用刚扫出来的结果（等待期间进度条
     # 继续反映那一次扫描，前端轮询的是同一份快照）。
@@ -1154,7 +1167,12 @@ def scan_disk_overview(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
     if not force and cached is not None and cached.get("min_child_mb") == eff_mb:
         return cached
     # 走到这里说明前一次扫描报错早退或过滤门槛不同：自己重扫一遍。
-    return _scan_overview_reported(drive, max_depth, min_child_mb=eff_mb, force=force)
+    prev_q = getattr(_PROG_QUIET, "on", False)
+    _PROG_QUIET.on = bool(quiet)
+    try:
+        return _scan_overview_reported(drive, max_depth, min_child_mb=eff_mb, force=force)
+    finally:
+        _PROG_QUIET.on = prev_q
 
 
 # ======================================================================

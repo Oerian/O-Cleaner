@@ -3027,6 +3027,33 @@ function showFullView() {
  *   * 其余情况（没扫过 / 扫完了想重扫）→ **直接发起扫描**。常规清理并入
  *     本页后这个按钮不再承担切页职责，就是纯粹的「（重新）扫描本盘」。
  */
+const _PREWARM_INFLIGHT = new Map();
+let _prewarmTimer = null;
+function schedulePrewarmDrives(depth, minMb) {
+  if (_prewarmTimer) clearTimeout(_prewarmTimer);
+  _prewarmTimer = setTimeout(async () => {
+    const drives = (STATE?.drives || []).map(d => d.letter).filter(Boolean);
+    for (const ltr of drives) {
+      if (busy || ltr === drive) continue;
+      const hit = FS_CACHE.get(ltr);
+      if (hit && hit.depth === depth && hit.minMb === minMb && Date.now() - hit.at < FS_CACHE_TTL) continue;
+      if (_PREWARM_INFLIGHT.has(ltr)) {
+        try { await _PREWARM_INFLIGHT.get(ltr); } catch {}
+        continue;
+      }
+      const p = apiJSON(`${API}/__oc__/overview?drive=${ltr}&depth=${depth}&min_mb=${minMb}&prewarm=1&lang=${langParam()}`)
+        .then(r => {
+          if (r && !r.error) FS_CACHE.set(ltr, { fs: r, depth, minMb, at: Date.now() });
+          return r;
+        })
+        .catch(() => null)
+        .finally(() => _PREWARM_INFLIGHT.delete(ltr));
+      _PREWARM_INFLIGHT.set(ltr, p);
+      await p;
+    }
+  }, 1200);
+}
+
 async function startFullScan(forceRescan = false) {
   // 常规清理并入本页后，这个按钮就是纯粹的「（重新）扫描本盘」；
   // 正在扫：同一盘且同一深度就只切到概览，别重复发请求；换了盘或换了扫描
@@ -3141,13 +3168,19 @@ async function startFullScan(forceRescan = false) {
   paint(null);
   poll();
   try {
-    const r = await apiJSON(`${API}/__oc__/overview?drive=${drive}`
+    const inflight = !forceRescan && _PREWARM_INFLIGHT.get(drive);
+    const r = inflight
+      ? await inflight
+      : await apiJSON(`${API}/__oc__/overview?drive=${drive}`
                                  + `&depth=${depth}&min_mb=${minMb}`
                                  + `${forceRescan ? "&force=1" : ""}&lang=${langParam()}`,
                                  { signal: ac.signal });
-    if (r.error) throw new Error(r.error);
+    if (!r || r.error) throw new Error((r && r.error) || "scan failed");
     FS = r;
     FS_CACHE.set(fsScanDrive, { fs: r, depth, minMb, at: Date.now() });
+    if (r.engine === "wiztree" || r.engine === "mft") {
+      schedulePrewarmDrives(depth, minMb);
+    }
     selPaths.clear();     // 新树新路径：上一棵树的按路径勾选全部作废
     buildKidsIndex();     // 预先按父路径归拢，下钻与「本层」视图都靠它
     fsMode = "biggest";

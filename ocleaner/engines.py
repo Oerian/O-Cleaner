@@ -421,7 +421,7 @@ def _wiztree_parse(csv_path: str, on_progress=None,
     except OSError:
         total_bytes = 1
     read_chars = 0
-    with open(csv_path, "r", encoding="utf-8-sig", errors="replace", buffering=1024 * 1024) as fh:
+    with open(csv_path, "r", encoding="utf-8-sig", errors="replace", buffering=4 * 1024 * 1024) as fh:
         read_chars += len(fh.readline())  # WizTree 版本与捐赠提示
         read_chars += len(fh.readline())  # 列名
         exts_get = exts.get
