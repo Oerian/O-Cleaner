@@ -28,6 +28,111 @@ def check(name: str, cond, detail: str = "") -> None:
           + (f"   {detail}" if (detail and not cond) else ""))
 
 
+def audit_regressions():
+    from contextlib import nullcontext
+    from unittest.mock import patch
+    from ocleaner import analysis as a, scheduler
+
+    with tempfile.TemporaryDirectory(prefix="oc-regress-") as temp:
+        root = Path(temp)
+        with patch.object(app, "SNAPSHOTS_DIR", root), patch.object(app, "_WIZ_DIRS", {}):
+            mb = 1024 ** 2
+            for day in (1, 2):
+                dirs = {f"C:\\D{n}": (300 + day) * mb for n in range(51)}
+                dirs.update({r"C:\Shrink": (1300 - 500 * day) * mb,
+                             r"C:\Z": (198 + day) * mb,
+                             r"C:\D0\sub": (210 + day) * mb,
+                             r"C:\Unknown\sub": (198 + day) * mb})
+                app._WIZ_DIRS["C"] = {"table": {"dirs": dirs}}
+                a._save_scan_snapshot("C")
+                snap = next(root.glob("C-2*.json"))
+                snap.rename(root / f"Q-2026-01-0{day}.json")
+            report = a.snapshot_diff("Q")
+            check("快照：跨门槛顶层目录按真实差值统计，缺失样本不推断新增",
+                  report["unmatched_dirs"] == 1 and report["growth_bytes"] == 52 * mb)
+            check("快照：大幅回落不会被 51 个增长项淹没",
+                  report["diff"][0]["delta"] == -500 * mb and report["shrink_bytes"] == 500 * mb)
+            check("快照：父子目录不会重复累计",
+                  not any(r["path"].endswith("sub") for r in report["diff"]))
+
+        with patch.object(app, "ARCHIVE_LOG_PATH", root / "archive.json"):
+            old, new = root / "old", root / "new"
+            app._atomic_write(app.ARCHIVE_LOG_PATH, [{"moves": [
+                {"name": "old", "from": str(old), "to": str(new)}]}])
+            first = a.downloads_archive_undo()
+            new.write_bytes(b"retry")
+            check("下载撤销：目标恢复可用后能重试",
+                  not first["ok"] and a.downloads_archive_undo()["restored"] == 1
+                  and old.read_bytes() == b"retry")
+
+        with patch.object(app, "_cross_process_lock", return_value=nullcontext(False)), \
+                patch.object(scheduler, "schedule_state") as state:
+            scheduler._run_scheduled({})
+            check("定时任务：锁不可用时整轮跳过", not state.called)
+
+        files = [root / name for name in ("a.bin", "b.bin", "c.bin")]
+        for file in files:
+            file.write_bytes(b"x" * (1 << 20))
+        os.link(files[2], root / "hardlink.bin")
+        items = [(file.name, 1 << 20, str(file)) for file in files]
+        with patch.object(app, "_WIZ_DIRS", {"Q": {"table": {"files": {"root": items}}}}), \
+                patch.object(a, "_DUP_CACHE", {}):
+            group = a.dupfiles_scan("Q", 1)["groups"][0]
+            check("排除有其他硬链接的文件", group["dup_count"] == 2)
+            check("保留一份后按实际分配量估算", group["wasted"] is not None
+                  and group["wasted"] == min(row["allocated"] for row in group["files"]))
+            a._DUP_CACHE.clear()
+            with patch.object(a, "_allocated_bytes", return_value=None):
+                check("分配空间未知时不冒充可释放量",
+                      a.dupfiles_scan("Q", 1)["groups"][0]["wasted"] is None)
+
+        source, dest = root / "src", root / "dst"
+        source.mkdir()
+        dest.mkdir()
+        (source / "empty").mkdir()
+        (source / "data").write_bytes(b"abcd")
+        manifest = a._tree_manifest(str(source), str(dest))
+        check("搬家：核对文件与空目录", (dest / "empty").is_dir()
+              and a._tree_manifest(str(dest)) == manifest)
+        (dest / "data").write_bytes(b"efgh")
+        try:
+            a._check_copy(str(dest), manifest)
+        except OSError:
+            check("搬家：等长改写中止切换", True)
+        else:
+            check("搬家：等长改写中止切换", False)
+        with patch.object(os, "scandir", side_effect=PermissionError("denied")):
+            try:
+                a._tree_manifest(str(source))
+            except PermissionError:
+                check("搬家：目录枚举失败不静默跳过", True)
+            else:
+                check("搬家：目录枚举失败不静默跳过", False)
+
+        with patch.object(app, "MOVED_JUNCTIONS_PATH", root / "moves.json"):
+            for n in range(51):
+                a._update_move(str(n), {"src": str(n), "dst": str(n)})
+            check("搬家：51 条活跃映射均保留", len(a._move_records()) == 51)
+            with patch.object(app, "_atomic_write", side_effect=OSError("disk full")):
+                try:
+                    a._update_move("51", {"src": "51", "dst": "51"})
+                except OSError:
+                    check("搬家：记录写入错误传递至调用方", len(a._move_records()) == 51)
+                else:
+                    check("搬家：记录写入错误传递至调用方", False)
+            link = root / "link"
+            link.mkdir()
+            a._update_move(str(link), {"src": str(link), "dst": str(dest)})
+            with patch.object(app, "_is_reparse_dir", side_effect=lambda path: path == str(link)), \
+                    patch.object(os.path, "samefile", return_value=True), \
+                    patch.object(app, "_precheck_locked_files", return_value=[]), \
+                    patch.object(app, "rm_tree_strict", return_value=(False, False, "busy")):
+                result = a._junction_restore(str(link))
+            check("迁回：目标清理失败保留记录并提示残留",
+                  bool(result.get("note")) and a._move_records()[0]["state"] == "cleanup"
+                  and dest.exists() and (link / "data").read_bytes() == b"efgh")
+
+
 def main() -> int:
     # ---- HTTP 入口守卫（P1-1）----
     _fake = type("F", (), {"headers": {}})()
@@ -840,6 +945,7 @@ def main() -> int:
     check("前端弹窗统一：web/app.js 已全部迁移至 uiConfirm/uiPrompt（无原生弹窗残留）",
           len(_bare_dlg) == 0, f"found={_bare_dlg}")
 
+    audit_regressions()
     failed = [c for c in _checks if not c[1]]
     print(f"\n==== unit_test：通过 {len(_checks) - len(failed)} 项，"
           f"失败 {len(failed)} 项 ====")

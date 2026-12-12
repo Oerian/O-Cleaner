@@ -21,7 +21,10 @@ CONFIG_DIR / RUNTIME_DIR 的路径常量（--data-dir 重定向时随 core 变�
 """
 from __future__ import annotations  # S-01: 3.8/3.9 下 PEP 585/604 注解求值会崩
 import hashlib
+import stat
+import uuid
 import os
+import ntpath
 import re
 import shutil
 import tempfile
@@ -29,7 +32,7 @@ import threading
 import time
 import traceback
 from datetime import datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import ocleaner.core as _core
 
@@ -50,6 +53,11 @@ def _save_scan_snapshot(letter: str) -> None:
     dirs = cached["table"].get("dirs") or {}
     items = sorted(((k, v) for k, v in dirs.items()
                     if v >= 200 * 1024 * 1024), key=lambda x: -x[1])[:150]
+    # 顶层目录始终保留，避免 200 MiB 门槛或排名变化打断比较。
+    selected = dict(items)
+    selected.update((p, size) for p, size in dirs.items()
+                    if len(PureWindowsPath(p).parts) == 2)
+    items = list(selected.items())
     try:
         _core.SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
         today = datetime.now().strftime("%Y-%m-%d")
@@ -123,7 +131,7 @@ def snapshot_diff(letter: str, days: int = 7) -> dict:
     past_cutoff = past.get("files_cutoff") or 0
     new_files = ([{"path": p0, "size": s0}
                   for p0, s0 in cur_files.items()
-                  if p0 not in past_files and s0 >= past_cutoff]
+                  if p0 not in past_files and s0 > past_cutoff]
                  if files_available else [])
     new_files.sort(key=lambda x: -x["size"])
     # 高频回涨（v2.15 方向二补完）：沿时间线统计每个目录「较上次增长」
@@ -137,25 +145,39 @@ def snapshot_diff(letter: str, days: int = 7) -> dict:
             prev0 = prev_m.get(path0)
             if prev0 is not None and size0 > prev0:
                 growth[path0] = growth.get(path0, 0) + 1
+    # 缺席可能是未扫描或跌出榜单，绝不将缺失的样本当作零。
+    def comparable(rows):
+        return {ntpath.normcase(ntpath.normpath(path)): (path, size)
+                for path, size in rows.items() if ntpath.splitdrive(path)[1].strip("\\/")}
+
+    now = comparable(now_map)
+    then = comparable(then_map)
+    unknown = len(now.keys() ^ then.keys())
+    changed = {key for key in now.keys() & then.keys() if now[key][1] != then[key][1]}
     diff = []
-    for path, size in now_map.items():
-        old = then_map.get(path)
-        if old is None:
-            diff.append({"path": path, "delta": size, "now": size,
-                         "then": None, "new": True})
-        else:
-            d0 = size - old
-            if d0:
-                diff.append({"path": path, "delta": d0, "now": size,
-                             "then": old, "new": False})
-    for path, size in then_map.items():
-        if path not in now_map:
-            diff.append({"path": path, "delta": -size, "now": None,
-                         "then": size, "new": False})
-    diff.sort(key=lambda x: -x["delta"])
+    for key in sorted(changed):
+        # 父目录值已包含子目录，选择最近盘根的变化项，避免重复累计。
+        if any(str(parent) in changed for parent in PureWindowsPath(key).parents):
+            continue
+        path, size = now[key]
+        old = then[key][1]
+        diff.append({"path": path, "delta": size - old, "now": size,
+                     "then": old, "new": False})
+    diff.sort(key=lambda x: -abs(x["delta"]))
+    # 排行按绝对值排列，并给反向变化至少一个名额。
+    def ranked(limit):
+        rows = diff[:limit]
+        if rows:
+            opposite = next((r for r in diff if r["delta"] * rows[0]["delta"] < 0), None)
+            if opposite and opposite not in rows:
+                rows[-1] = opposite
+        return rows
+
     nf_show = new_files[:50]
     return {"ok": True, "latest_date": str(dates[0]),
-            "past_date": str(past_date),
+            "past_date": str(past_date), "unmatched_dirs": unknown,
+            "growth_bytes": sum(r["delta"] for r in diff if r["delta"] > 0),
+            "shrink_bytes": sum(-r["delta"] for r in diff if r["delta"] < 0),
             "files_available": files_available,
             "new_files": [{"path": x0["path"], "size": x0["size"],
                            "size_h": _core.human(x0["size"])} for x0 in nf_show],
@@ -169,7 +191,7 @@ def snapshot_diff(letter: str, days: int = 7) -> dict:
                       "then_h": _core.human(x["then"]) if x["then"] else "—",
                       "new": x["new"],
                       "hot": growth.get(x["path"], 0) >= 3}
-                     for x in diff[:50]]}
+                     for x in ranked(50)]}
 
 
 def fs_search(letter: str, q: str, limit: int = 80) -> dict:
@@ -669,20 +691,110 @@ def bloatware_sweep(reg_key: str, dirs: list) -> dict:
             "reg_error": reg_error}
 
 
+def _tree_manifest(root: str, copy_to: str | None = None) -> dict:
+    """对相对路径、空目录、长度和内容做完整核对，任何读取失败均中止。"""
+    def fail(err):
+        raise err
+
+    def check(path):
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise OSError(f"无法安全复制链接或重解析点：{path}")
+        return info
+
+    check(root)
+    result = {}
+    for base, dirs, files in os.walk(root, onerror=fail):
+        rel = os.path.relpath(base, root)
+        result[rel] = None
+        for name in dirs:
+            check(os.path.join(base, name))
+            if copy_to:
+                os.mkdir(os.path.join(copy_to, rel, name))
+        for name in files:
+            path = os.path.join(base, name)
+            info = check(path)
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError(f"不支持的文件类型：{path}")
+            key = os.path.relpath(path, root)
+            if copy_to:
+                target = os.path.join(copy_to, key)
+                if os.name == "nt":
+                    # 使用 Windows 文件复制保留 NTFS 附加流，并拒绝覆盖。
+                    import ctypes
+                    if not ctypes.windll.kernel32.CopyFileW(path, target, True):
+                        raise ctypes.WinError()
+                else:
+                    with open(path, "rb") as source, open(target, "xb") as dest:
+                        shutil.copyfileobj(source, dest)
+                    shutil.copystat(path, target)
+            digest = _full_sha256(path)
+            if digest is None:
+                raise OSError(f"无法读取文件：{path}")
+            result[key] = (info.st_size, digest)
+    if "." not in result:
+        raise OSError("目录无法完整读取")
+    return result
+
+
+def _check_capacity(root, target):
+    def fail(exc):
+        raise exc
+
+    total = 0
+    for base, dirs, files in os.walk(root, onerror=fail):
+        for name in dirs + files:
+            path = os.path.join(base, name)
+            info = os.lstat(path)
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise OSError(f"不能迁移链接或重解析点：{path}")
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+    if shutil.disk_usage(os.path.splitdrive(target)[0] + "\\").free < total + 16 * 1024 * 1024:
+        raise OSError("目标磁盘剩余空间不足")
+
+
+def _check_copy(root, manifest):
+    if _tree_manifest(root) != manifest:
+        raise OSError(f"目录内容发生变化或副本校验失败：{root}")
+
+
+def _move_records():
+    path = _core.MOVED_JUNCTIONS_PATH
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return []
+    rows = _core._load_json(path, None, use_cache=False)
+    if not isinstance(rows, list) or not all(
+            isinstance(row, dict) and isinstance(row.get("src"), str)
+            and isinstance(row.get("dst"), str) for row in rows):
+        raise OSError("搬家记录不可读，请先修复记录文件")
+    return rows
+
+
+def _update_move(src, record):
+    with _core._lock:
+        rows = [row for row in _move_records()
+                if os.path.normcase(row["src"]) != os.path.normcase(src)]
+        if record:
+            rows.insert(0, record)
+        _core._atomic_write(_core.MOVED_JUNCTIONS_PATH, rows)
+
+
 def junction_move(src: str, dst: str, merge: bool = False,
                   rename_conflict: bool = True) -> dict:
-    """C 盘无损搬家：目录整体迁移到目标盘并原位建 NTFS Junction 透明映射。
+    """每个映射独占一个新目录。保留旧参数供旧客户端调用。"""
+    with _core._cross_process_lock("junction", timeout=0) as acquired:
+        if not acquired:
+            return {"error": "无法独占迁移记录，请稍后重试"}
+        try:
+            return _junction_move(src, dst)
+        except OSError as exc:
+            return {"error": str(exc)}
 
-    安全序列（每步可回退）：
-    1. 占用预检（被锁文件直接 409 级失败）；
-    2. 整树拷贝到目标位置（dst 已存在且 merge=True 时逐文件合并，
-       同名冲突自动重命名 name(1).ext）；
-    3. 双向校验（文件数 + 总字节数 100% 一致才继续）；
-    4. 原目录改名暂存为 src.oc-mv-backup（失败可改回）；
-    5. 原位置创建 Junction 指向新位置；
-    6. 校验通过后经 _core.rm_tree_strict 删除暂存（自带断电恢复日志）；
-    7. 记录 config/moved-junctions.json，支持 /__oc__/junction-restore 一键迁回。
-    """
+
+def _junction_move(src, dst):
     src = os.path.normpath(os.path.expandvars(src))
     dst = os.path.normpath(os.path.expandvars(dst))
     if not os.path.isabs(src) or not os.path.isdir(src):
@@ -695,214 +807,129 @@ def junction_move(src: str, dst: str, merge: bool = False,
         return {"error": "源与目标相同"}
     if os.path.splitdrive(src)[0].upper() == os.path.splitdrive(dst)[0].upper():
         return {"error": "目标必须在不同盘符（同盘直接移动即可，无需搬家）"}
-    if os.path.exists(dst) and not merge:
-        return {"error": "目标已存在（勾选「合并」可并入现有目录）"}
-    # 护栏链前置（三轮审计补强）：受保护目录/个人数据域/盘根等一律拒绝
-    # ——搬家虽不删数据，但给 C:\Windows 建映射等于破坏系统。
+    if os.path.splitdrive(os.path.realpath(src))[0].lower() == os.path.splitdrive(os.path.realpath(dst))[0].lower():
+        return {"error": "源目录和目标解析后位于同一盘，已中止迁移"}
+    if os.path.lexists(dst):
+        return {"error": "目标已存在，请选择新的独立目录，避免覆盖或混合数据"}
+    if any(os.path.normcase(row["src"]) == os.path.normcase(src) for row in _move_records()):
+        return {"error": "已有迁移或待处理记录，请先核对"}
     ok, why = _core.check_deletable(src)
     if not ok:
         return {"error": why or "护栏拦截"}
-    for _r, _ds, _fs in os.walk(src):
-        for _d in _ds:
-            if _core._is_reparse_dir(os.path.join(_r, _d)):
-                return {"error": f"源目录内包含嵌套 Junction/符号链接（{_d}），为防丢失链接结构已中止搬家"}
+    _check_capacity(src, dst)
     locked = _core._precheck_locked_files(src)
     if locked:
-        return {"error": "源目录存在被占用的文件，搬家已中止",
-                "locked": locked[:10]}
-    src_est_bytes = 0
-    for _r, _ds, _fs in os.walk(src):
-        for _f in _fs:
-            try:
-                src_est_bytes += os.path.getsize(os.path.join(_r, _f))
-            except OSError:
-                pass
+        return {"error": "请关闭正在使用源目录的程序", "locked": locked[:10]}
+    backup = src + ".oc-mv-backup-" + uuid.uuid4().hex
+    rec = {"src": src, "dst": dst, "merged": False, "backup": backup,
+           "state": "pending", "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+    os.makedirs(dst, exist_ok=False)
     try:
-        dst_drive = os.path.splitdrive(dst)[0] + "\\"
-        if shutil.disk_usage(dst_drive).free < src_est_bytes + 16 * 1024 * 1024:
-            return {"error": f"目标盘 {dst_drive} 可用空间不足"}
-    except OSError:
-        pass
-    # 1) 拷贝（支持合并 + 冲突自动重命名）
-    file_count = [0]
-    byte_count = [0]
-    dst_existed = os.path.exists(dst)
-    try:
-        Path(dst).mkdir(parents=True, exist_ok=True)
+        manifest = _tree_manifest(src, dst)
+        _check_copy(dst, manifest)
+        _update_move(src, rec)
     except OSError as exc:
-        return {"error": f"无法在目标位置创建目录（权限不足或路径非法）：{exc}"}
-    try:
-        for root, dirs, files in os.walk(src):
-            rel = os.path.relpath(root, src)
-            target_root = os.path.normpath(
-                os.path.join(dst, rel)) if rel != "." else Path(dst)
-            os.makedirs(target_root, exist_ok=True)
-            for f in files:
-                s = os.path.join(root, f)
-                d = os.path.join(target_root, f)
-                if os.path.exists(d):
-                    if not rename_conflict:
-                        return {"error": f"目标已存在同名文件：{d}"}
-                    stem, ext = os.path.splitext(f)
-                    k = 1
-                    while os.path.exists(d):
-                        d = os.path.join(target_root, f"{stem}({k}){ext}")
-                        k += 1
-                shutil.copy2(s, d)
-                file_count[0] += 1
-                byte_count[0] += os.path.getsize(d)
-    except OSError as exc:
-        if not dst_existed:
-            _core.rm(dst)
-        return {"error": f"拷贝到目标盘失败（原目录未动）：{exc}"}
-    # 2) 双向校验
-    src_count = src_bytes = 0
-    for root, _dirs, files in os.walk(src):
-        src_count += len(files)
-        for f in files:
-            try:
-                src_bytes += os.path.getsize(os.path.join(root, f))
-            except OSError:
-                pass
-    if src_count != file_count[0] or src_bytes != byte_count[0]:
-        if not dst_existed:
-            _core.rm(dst)
-        return {"error": f"拷贝校验不一致（源 {src_count} 文件/{src_bytes} 字节，"
-                         f"目标 {file_count[0]} 文件/{byte_count[0]} 字节），"
-                         "原目录未动，请检查目标盘空间"}
-    # 3) 原目录改名暂存 → 建 Junction → 校验
-    backup = src.rstrip("\\/") + ".oc-mv-backup"
-    if os.path.exists(backup):
-        return {"error": f"暂存目录 {backup} 已存在，请先处理上次残留"}
+        return {"error": f"原目录未动，请核对未启用的副本 {dst}：{exc}"}
     try:
         os.rename(src, backup)
-    except OSError as exc:
-        return {"error": f"源目录被占用或无法改名，原目录未动：{exc}"}
-    try:
+        _check_copy(backup, manifest)
         import _winapi
-        _winapi.CreateJunction(str(dst), str(src))
-        if not os.path.isdir(src):
-            raise RuntimeError("Junction 建立后无法访问")
-        probe = os.listdir(src)
-        if not isinstance(probe, list):
-            raise RuntimeError("Junction 内容异常")
-    except Exception as exc:  # noqa: BLE001
-        restored_ok = False
+        _winapi.CreateJunction(dst, src)
+        if not _core._is_reparse_dir(src) or not os.path.samefile(src, dst):
+            raise OSError("无法核实映射指向")
+        _check_copy(dst, manifest)
+        rec["state"] = "active"
+        _update_move(src, rec)
+    except Exception as exc:
         try:
-            if os.path.lexists(src) and (_core._is_reparse_dir(src) or os.path.islink(src)):
-                os.rmdir(src)
-            if not os.path.lexists(src) and os.path.exists(backup):
+            if os.path.lexists(backup):
+                if _core._is_reparse_dir(src) and os.path.samefile(src, dst):
+                    os.rmdir(src)
                 os.rename(backup, src)
-                restored_ok = True
-        except OSError:
-            pass
-        if restored_ok:
-            return {"error": f"Junction 建立失败，已还原原目录：{exc}"}
-        return {"error": f"Junction 建立失败且未能自动还原，完整原数据位于 {backup}：{exc}"}
-    # 4) Junction 验证通过后立即落盘搬家记录（先于清备份，避免部分残留时丢失记录）
+            _update_move(src, None)
+        except OSError as rollback:
+            return {"error": f"切换未完成，请核对 {src}、{backup} 和 {dst}：{exc}；{rollback}"}
+        return {"error": f"迁移中止，原目录已保留，副本位于 {dst}：{exc}"}
+    sizes = [item[0] for item in manifest.values() if item is not None]
+    result = {"ok": True, "src": src, "dst": dst, "files": len(sizes),
+              "bytes_h": _core.human(sum(sizes))}
     try:
-        with _core._lock:
-            recs = _core._load_json(_core.MOVED_JUNCTIONS_PATH, [], use_cache=False)
-            if not isinstance(recs, list):
-                recs = []
-            recs.insert(0, {"src": src, "dst": str(dst), "merged": bool(merge),
-                            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
-            _core._atomic_write(_core.MOVED_JUNCTIONS_PATH, recs[:50])
-    except Exception:  # noqa: BLE001
-        traceback.print_exc()
-    # 5) 删除暂存（走 _core.rm_tree_strict：断电可恢复）
-    full, _partial, note = _core.rm_tree_strict(backup)
+        full, _, note = _core.rm_tree_strict(backup)
+    except OSError as exc:
+        full, note = False, str(exc)
     if not full:
-        return {"ok": True, "note": f"搬家完成，但暂存目录删除不彻底（{note}）",
-                "src": src, "dst": str(dst)}
-    return {"ok": True, "src": src, "dst": str(dst),
-            "files": file_count[0], "bytes_h": _core.human(byte_count[0])}
+        result["note"] = f"原盘暂存未清完，请检查 {backup}：{note}"
+        try:
+            _update_move(src, dict(rec, note=result["note"]))
+        except OSError:
+            result["note"] += "（无法保存提示）"
+    return result
 
 
 def junction_restore(src: str) -> dict:
-    """一键迁回：先安全拷贝到同盘暂存并校验，再摘 Junction 原子改名迁回。"""
-    src = os.path.normpath(os.path.expandvars(src))
-    with _core._lock:
-        recs = _core._load_json(_core.MOVED_JUNCTIONS_PATH, [], use_cache=False)
-    rec = next((r for r in (recs if isinstance(recs, list) else [])
-                if os.path.normcase(str(r.get("src"))) == os.path.normcase(src)), None)
+    """仅迁回独占映射。清理不完整时保留记录，不重复执行迁回。"""
+    with _core._cross_process_lock("junction", timeout=0) as acquired:
+        if not acquired:
+            return {"error": "无法独占迁移记录，请稍后重试"}
+        try:
+            return _junction_restore(os.path.normpath(os.path.expandvars(src)))
+        except OSError as exc:
+            return {"error": str(exc)}
+
+
+def _junction_restore(src):
+    rec = next((row for row in _move_records()
+                if os.path.normcase(row["src"]) == os.path.normcase(src)), None)
     if not rec:
-        return {"error": "搬家记录里没有这个目录"}
-    dst = str(rec.get("dst"))
-    if not os.path.isdir(dst):
-        return {"error": f"目标目录已不存在：{dst}"}
-    if not os.path.islink(src) and not _core._is_reparse_dir(src):
-        return {"error": "源位置不是 Junction（可能已迁回）"}
-    try:
-        if os.path.normcase(os.path.realpath(src)) != os.path.normcase(os.path.realpath(dst)):
-            return {"error": "源 Junction 当前指向与记录不一致，出于安全中止迁回"}
-    except OSError:
+        return {"error": "没有对应的迁移记录"}
+    if rec.get("merged"):
+        return {"error": "旧版合并目录无法区分原有文件，请先人工核对并备份"}
+    if rec.get("state", "active") != "active":
+        return {"error": "存在未完成的操作，请核对记录中的原目录和暂存路径"}
+    dst = rec["dst"]
+    if (_core._is_reparse_dir(dst) or not _core._is_reparse_dir(src)
+            or not os.path.samefile(src, dst)):
         return {"error": "无法验证源 Junction 指向"}
+    _check_capacity(dst, src)
     locked = _core._precheck_locked_files(dst)
     if locked:
-        return {"error": "目标目录内存在被占用的文件，请先关闭相关程序后再迁回",
-                "locked": locked[:10]}
-    dst_count = dst_bytes = 0
-    for _r, _ds, _fs in os.walk(dst):
-        dst_count += len(_fs)
-        for _f in _fs:
-            try:
-                dst_bytes += os.path.getsize(os.path.join(_r, _f))
-            except OSError:
-                pass
+        return {"error": "目标目录正在使用", "locked": locked[:10]}
+    tmp = os.path.join(os.path.dirname(src), ".oc-restore-" + uuid.uuid4().hex)
+    os.mkdir(tmp)
     try:
-        src_drive = os.path.splitdrive(src)[0] + "\\"
-        if shutil.disk_usage(src_drive).free < dst_bytes + 16 * 1024 * 1024:
-            return {"error": f"原盘 {src_drive} 可用空间不足，无法迁回"}
-    except OSError:
-        pass
-
-    tmp_src = src.rstrip("\\/") + f".oc-restore-{os.getpid()}"
-    if os.path.lexists(tmp_src):
-        _core.rm(tmp_src)
-    copied_cnt = copied_bytes = 0
-    try:
-        os.makedirs(tmp_src, exist_ok=True)
-        for root, _dirs, files in os.walk(dst):
-            rel = os.path.relpath(root, dst)
-            troot = os.path.join(tmp_src, rel) if rel != "." else tmp_src
-            os.makedirs(troot, exist_ok=True)
-            for f in files:
-                sp = os.path.join(root, f)
-                dp = os.path.join(troot, f)
-                shutil.copy2(sp, dp)
-                copied_cnt += 1
-                copied_bytes += os.path.getsize(dp)
-        if copied_cnt != dst_count or copied_bytes != dst_bytes:
-            raise OSError("拷贝校验不一致")
+        manifest = _tree_manifest(dst, tmp)
+        _check_copy(tmp, manifest)
+        _check_copy(dst, manifest)
+        if not _core._is_reparse_dir(src) or not os.path.samefile(src, dst):
+            raise OSError("映射已变化")
+        _update_move(src, dict(rec, state="restoring", staging=tmp))
     except OSError as exc:
-        _core.rm(tmp_src)
-        return {"error": f"迁回拷贝阶段失败（原 Junction 与目标数据均完好）：{exc}"}
-
+        return {"error": f"迁回中止，映射未动，请核对暂存目录 {tmp}：{exc}"}
     try:
         os.rmdir(src)
-    except OSError as exc:
-        _core.rm(tmp_src)
-        return {"error": f"Junction 摘除失败：{exc}"}
-    try:
-        os.rename(tmp_src, src)
+        os.rename(tmp, src)
     except OSError as exc:
         try:
-            __import__("_winapi").CreateJunction(dst, src)
+            if not os.path.lexists(src):
+                import _winapi
+                _winapi.CreateJunction(dst, src)
+            if os.path.samefile(src, dst):
+                _update_move(src, rec)
         except OSError:
             pass
-        return {"error": f"原子迁回改名失败（暂存位于 {tmp_src}，目标数据仍在 {dst}）：{exc}"}
-
-    if not rec.get("merged"):
-        _core.rm_tree_strict(dst)
-    with _core._lock:
-        cur_recs = _core._load_json(_core.MOVED_JUNCTIONS_PATH, [], use_cache=False)
-        if not isinstance(cur_recs, list):
-            cur_recs = []
-        _core._atomic_write(_core.MOVED_JUNCTIONS_PATH,
-                      [r for r in cur_recs
-                       if os.path.normcase(str(r.get("src"))) != os.path.normcase(src)])
-    return {"ok": True, "src": src}
+        return {"error": f"切换失败，目标位于 {dst}，暂存位于 {tmp}：{exc}"}
+    result = {"ok": True, "src": src}
+    try:
+        _check_copy(dst, manifest)
+        full, _, note = _core.rm_tree_strict(dst)
+        if full:
+            _update_move(src, None)
+        else:
+            result["note"] = f"已迁回，目标清理未完成，请核对 {dst}：{note}"
+            _update_move(src, dict(rec, state="cleanup", note=result["note"]))
+    except OSError as exc:
+        result["note"] = f"已迁回，请核对 {dst} 和迁移记录：{exc}"
+    return result
 
 
 # ======================================================================
@@ -1063,6 +1090,31 @@ _BLOAT_CACHE: dict = {"ts": 0.0, "r": None}      # TTL 10 分钟
 _DUP_CACHE: dict = {}   # letter -> (时间戳, 结果)；会话内避免重复全量哈希
 
 
+def _allocated_bytes(path):
+    """读取文件系统分配量，失败时不使用逻辑大小冒充。"""
+    try:
+        if os.name != "nt":
+            return os.stat(path).st_blocks * 512
+        import ctypes
+        import msvcrt
+
+        class StandardInfo(ctypes.Structure):
+            _fields_ = [("allocation", ctypes.c_longlong), ("end", ctypes.c_longlong),
+                        ("links", ctypes.c_uint32), ("pending", ctypes.c_byte),
+                        ("directory", ctypes.c_byte)]
+
+        info = StandardInfo()
+        with open(path, "rb") as fh:
+            handle = ctypes.c_void_p(msvcrt.get_osfhandle(fh.fileno()))
+            if ctypes.windll.kernel32.GetFileInformationByHandleEx(
+                    handle, 1, ctypes.byref(info), ctypes.sizeof(info)):
+                if info.links == 1 and info.allocation >= 0:
+                    return info.allocation
+    except (OSError, AttributeError):
+        pass
+    return None
+
+
 def dupfiles_scan(drive: str, floor_mb: int = DUP_FLOOR_MB) -> dict:
     # 会话内缓存（5 分钟）：全量哈希代价高，重复打开弹窗不应重算；
     # 重新全盘扫描会重建 _core._WIZ_DIRS，缓存随新扫描自动失效（时间戳对比）。
@@ -1076,7 +1128,7 @@ def dupfiles_scan(drive: str, floor_mb: int = DUP_FLOOR_MB) -> dict:
     """在扫描缓存里找「体积相同且首尾采样一致」的大文件组。
 
     返回 groups（按可回收体积降序）：每组带 dup 文件数、可回收体积
-    （= 文件大小 × 多余份数）与成员清单；成员里 dup=true 的文件互相重复。
+    （按分配量保守估算，无法测量时为 None）与成员清单；成员里 dup=true 的文件互相重复。
     """
     letter = (drive or "C").rstrip(":").upper()
     cached = _core._WIZ_DIRS.get(letter)
@@ -1093,6 +1145,8 @@ def dupfiles_scan(drive: str, floor_mb: int = DUP_FLOOR_MB) -> dict:
                 try:
                     st = os.lstat(full)
                     if os.path.islink(full) or (getattr(st, "st_file_attributes", 0) & 0x400):
+                        continue
+                    if st.st_nlink > 1 or st.st_size != sz:
                         continue
                     if st.st_ino:
                         ino_key = (st.st_dev, st.st_ino)
@@ -1148,9 +1202,14 @@ def dupfiles_scan(drive: str, floor_mb: int = DUP_FLOOR_MB) -> dict:
                     mth = datetime.fromtimestamp(mt).strftime("%Y-%m-%d %H:%M")
                 except OSError:
                     mt, mth = 0.0, ""
+                allocated = _allocated_bytes(full)
                 members.append({"path": full, "name": name, "dup": True,
+                                "allocated": allocated,
+                                "allocated_h": _core.human(allocated) if allocated is not None else "—",
                                 "mtime": mt, "mtime_h": mth})
             n_dup = len(members)
+            sizes = [m["allocated"] for m in members]
+            estimate = None if None in sizes else sum(sizes) - max(sizes)
             # 跨目录标注：副本分布在
             # 不同父目录＝大概率是程序/应用自带的多份拷贝（如 Telegram
             # 各实例目录的 nw.dll）——字节一致但功能上是依赖，不是冗余。
@@ -1161,10 +1220,11 @@ def dupfiles_scan(drive: str, floor_mb: int = DUP_FLOOR_MB) -> dict:
             groups.append({
                 "size": sz, "size_h": _core.human(sz),
                 "dup_count": n_dup,
-                "wasted": sz * (n_dup - 1), "wasted_h": _core.human(sz * (n_dup - 1)),
+                "wasted": estimate, "logical_excess": sz * (n_dup - 1),
+                "wasted_h": _core.human(estimate) if estimate is not None else "—",
                 "files": members, "xdir": xdir,
             })
-    groups.sort(key=lambda g: -g["wasted"])
+    groups.sort(key=lambda g: -(g["wasted"] or 0))
     DUP_PROGRESS["phase"] = "done"
     result = {"ok": True, "drive": letter, "floor_mb": floor_mb,
               "groups": groups}
@@ -1375,7 +1435,8 @@ def downloads_archive_undo() -> dict:
         for m in session.get("moves", []):
             try:
                 if not os.path.exists(m["to"]):
-                    errors.append(f"{m['name']}：目标文件已不在")
+                    remaining.append(m)
+                    errors.append(f"{m['name']}：暂时找不到归档文件，已保留撤销记录")
                 elif os.path.exists(m["from"]):
                     errors.append(f"{m['name']}：原位置已存在同名项，未覆盖")
                     remaining.append(m)

@@ -47,7 +47,7 @@ def _cross_process_lock(name: str, timeout: float = 3.0):
     Windows 用 msvcrt 的字节区间锁，其他平台用 fcntl.flock。锁文件常驻
     数据目录（只创建不删除，避免触发本项目的安全删除钩子）。
 
-    超时后**放行**而不是报错：宁可极小概率丢一条历史，也不能因为别人
+    未获取锁时返回 False，定时清理等排他任务必须退出。历史记录允许降级：宁可极小概率丢一条历史，也不能因为别人
     持锁就把用户的清理卡死。
     """
     path = _core.RUNTIME_DIR / f".oc-{name}.lock"
@@ -58,7 +58,7 @@ def _cross_process_lock(name: str, timeout: float = 3.0):
             _core.RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
             fh = open(path, "a+b")
         except OSError:
-            yield          # 连锁文件都建不了（只读目录）：降级为无锁
+            yield False    # 连锁文件都建不了（只读目录）：降级为无锁
             return
         deadline = time.time() + timeout
         while True:
@@ -76,7 +76,7 @@ def _cross_process_lock(name: str, timeout: float = 3.0):
                 if time.time() >= deadline:
                     break
                 time.sleep(0.02)
-        yield
+        yield locked
     finally:
         if fh is not None:
             if locked:

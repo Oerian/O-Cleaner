@@ -25,6 +25,7 @@ from __future__ import annotations
 
 
 import glob
+import uuid
 
 import json
 
@@ -98,7 +99,7 @@ def _impl_src() -> str:
 
 
 
-SANDBOX = Path("C:/_ocleaner_selftest")   # 与测试配置里的 %DRIVE%\_ocleaner_selftest 对应
+SANDBOX: Path  # 入口独占随机目录，重复初始化只清理内部样本
 
 REAL_TARGETS = HERE / "config" / "targets.json"
 
@@ -308,7 +309,7 @@ def write_test_config() -> None:
 
             {"id": "sandbox-tree", "label": "沙箱目录",
 
-             "path": "%DRIVE%\\_ocleaner_selftest\\tree",
+             "path": f"%DRIVE%\\{SANDBOX.parent.name}\\sample\\tree",
 
              "category": "测试", "risk": "无", "needs_admin": False, "kind": "tree",
 
@@ -318,7 +319,7 @@ def write_test_config() -> None:
 
             {"id": "sandbox-files", "label": "沙箱 glob",
 
-             "path": "%DRIVE%\\_ocleaner_selftest\\files",
+             "path": f"%DRIVE%\\{SANDBOX.parent.name}\\sample\\files",
 
              "category": "测试", "risk": "无", "needs_admin": False, "kind": "files",
 
@@ -486,19 +487,19 @@ def phase1() -> None:
 
                 '"Path","Size","Allocated","Modified","Attributes","Files","Folders"\n'
 
-                '"C:\\\\",1000000000000,1000000000000,2024/01/01 00:00:00,,700000,90000\n'
+                '"C:\\",1000000000000,1000000000000,2024/01/01 00:00:00,,700000,90000\n'
 
-                '"C:\\\\AMTAG.BIN",1545,4096,2024/01/01 00:00:00,AH,0,0\n'
+                '"C:\\AMTAG.BIN",1545,4096,2024/01/01 00:00:00,AH,0,0\n'
 
-                '"C:\\\\DumpStack.log.tmp",8192,8192,2024/01/01 00:00:00,AH,0,0\n'
+                '"C:\\DumpStack.log.tmp",8192,8192,2024/01/01 00:00:00,AH,0,0\n'
 
-                '"C:\\\\pagefile.sys",17179869184,17179869184,2024/01/01 00:00:00,HS,0,0\n'
+                '"C:\\pagefile.sys",17179869184,17179869184,2024/01/01 00:00:00,HS,0,0\n'
 
-                '"C:\\\\Windows\\\\",80000000000,80000000000,2024/01/01 00:00:00,,500000,60000\n'
+                '"C:\\Windows\\",80000000000,80000000000,2024/01/01 00:00:00,,500000,60000\n'
 
-                '"C:\\\\Windows\\\\tiny.log",1024,1024,2024/01/01 00:00:00,,0,0\n'
+                '"C:\\Windows\\tiny.log",1024,1024,2024/01/01 00:00:00,,0,0\n'
 
-                '"C:\\\\Windows\\\\huge.bin",600000000,600000000,2024/01/01 00:00:00,,0,0\n')
+                '"C:\\Windows\\huge.bin",600000000,600000000,2024/01/01 00:00:00,,0,0\n')
 
         _wz = app._wiztree_parse(_wz_csv)
 
@@ -944,18 +945,7 @@ def phase1() -> None:
 
 
 
-    # 端到端（CI 门控）：真实的「移入回收站 -> 清空回收站」链路。
-
-    # 背景：Clear-RecycleBin -DriveLetter 对非系统盘有「静默无效」的已知缺陷
-
-    # （2026-10-15 本机 D 盘实测复现：命令成功返回、进度条照走、文件原样全在；
-
-    # C 盘正常），clean 现改为直删 $I/$R 文件 + Clear-RecycleBin 兜底。
-
-    # 本机宿主环境对 $Recycle.Bin 下的 $R 文件有会话级删除拦截（对本会话
-
-    # 一切子进程生效），端到端只能在 CI 验证；本机记跳过并注明原因。
-
+    # CI 仅清除本次随机目录中探针对应的回收站条目。
     if os.environ.get("CI", "").lower() == "true":
 
         import ctypes as _ct
@@ -978,7 +968,7 @@ def phase1() -> None:
 
 
 
-        probe = Path(tempfile.gettempdir()) / "oc_selftest_rb_probe.txt"
+        probe = SANDBOX.parent / "oc_selftest_rb_probe.txt"
 
         probe.write_text("recycle-bin e2e probe", encoding="ascii")
 
@@ -994,15 +984,15 @@ def phase1() -> None:
 
         moved_in = rc == 0 and not probe.exists()
 
-        purged = app._purge_recycle_bin(probe.drive.rstrip(":"))
+        purged = app.purge_recycle_paths([str(probe)])
 
         check("移入回收站的文件可被清空链路真实删除（含数据 $R）",
 
-              moved_in and purged["deleted"] >= 1 and purged["freed"] >= 20,
+              moved_in and purged["matched"] == 1 and purged["freed"] >= 20,
 
-              f"moved_in={moved_in} deleted={purged['deleted']} "
+              f"moved_in={moved_in} deleted={purged['matched']} "
 
-              f"freed={purged['freed']} failed={purged['failed']}")
+              f"freed={purged['freed']}")
 
     else:
 
@@ -1458,7 +1448,7 @@ def phase1() -> None:
 
     _hp_saved = app.HISTORY_PATH
 
-    _hp_tmp = HERE / ".history_trend_test.json"
+    _hp_tmp = SANDBOX.parent / ".history_trend_test.json"
 
     try:
 
@@ -1556,7 +1546,7 @@ def phase1() -> None:
 
     _wiz_saved = dict(app._WIZ_DIRS)
 
-    _dup_dir = HERE / ".dupfiles_test"
+    _dup_dir = SANDBOX.parent / ".dupfiles_test"
 
     try:
 
@@ -2160,7 +2150,7 @@ def phase1() -> None:
 
             app._wiztree_export = _wiz_fake_export
 
-            app._wiztree_parse = lambda csv, on_progress=None: (
+            app._wiztree_parse = lambda csv, on_progress=None, **kw: (
 
                 {"rows": 0, "secs": 0, "dirs": {}, "files": {}, "ext": {}})
 
@@ -2421,7 +2411,7 @@ def phase1() -> None:
 
     _root_saved = None
 
-    _fake_dl = HERE / ".dl_advice_test"
+    _fake_dl = SANDBOX.parent / ".dl_advice_test"
 
     try:
 
@@ -2513,7 +2503,7 @@ def phase1() -> None:
 
         # 2) build_targets 过滤：伪造一个自动发现目标的排除（路径键）
 
-        _excl_dir = HERE / ".excl_test"
+        _excl_dir = SANDBOX.parent / ".excl_test"
 
         _excl_dir.mkdir(exist_ok=True)
 
@@ -2560,7 +2550,7 @@ def phase1() -> None:
 
     _hp_saved2 = app.HISTORY_PATH
 
-    _hp2 = HERE / ".history_sch_test.json"
+    _hp2 = SANDBOX.parent / ".history_sch_test.json"
 
     try:
 
@@ -2734,32 +2724,16 @@ def phase2() -> None:
 
 
 
-        if os.name == "nt":
-
-            # 前提是「当前权限确实删不动」。CI runner 以管理员身份运行，
-
-            # 对 C:\Windows\Temp 不会被拒绝，该断言必然误报；管理员下还会真的
-
-            # 删掉系统临时目录里的东西，所以这里直接跳过。
-
-            if app.is_admin():
-
-                skip("拒绝访问目录的错误记录", "当前以管理员运行，系统目录不会被拒绝")
-
-            else:
-
-                r = app.clean_target({"id": "denied", "label": "拒绝访问",
-
-                                      "path": r"C:\Windows\Temp", "kind": "tree"})
-
-                check("拒绝访问的目录记为该项错误而不抛异常",
-
-                      bool(r.get("error")), str(r.get("error")))
-
+        # 故障注入只针对本次创建的样本，绝不以系统临时目录为删除目标。
+        from unittest.mock import patch
+        denied = str(SANDBOX / "tree")
+        with patch.object(os, "scandir", side_effect=PermissionError("test denied")):
+            r = app.clean_target({"id": "denied", "label": "拒绝访问",
+                                  "path": denied, "kind": "tree"})
+            check("拒绝访问的目录记为该项错误而不抛异常",
+                  bool(r.get("error")), str(r.get("error")))
             m = app.measure_target({"id": "d2", "label": "x",
-
-                                    "path": r"C:\Windows\Temp", "kind": "tree"})
-
+                                    "path": denied, "kind": "tree"})
             check("measure_target 对拒绝访问的目录不抛异常", isinstance(m, dict))
 
     finally:
@@ -3147,10 +3121,6 @@ def phase3_http() -> None:
               '[data-theme="light"]' in html and "themeSeg" in html
 
               and "oc-theme" in html and "prefers-color-scheme" in html)
-
-        check("画布趋势颜色取自主题变量",
-
-              "getPropertyValue" in html and "hexToRgba" in html)
 
         check("预设样式已修复溢出",
 
@@ -4103,11 +4073,9 @@ def phase3_http() -> None:
 
         # 认识的开发工具链缓存，临时目录里造一份真删掉。
 
-        _rc_base = os.path.join(tempfile.gettempdir(), "_oc_selftest_rowclean")
+        _rc_base = tempfile.mkdtemp(prefix="_oc_selftest_rowclean-")
 
         _rc_junk = os.path.join(_rc_base, "node_modules")
-
-        shutil.rmtree(_rc_base, ignore_errors=True)
 
         os.makedirs(_rc_junk, exist_ok=True)
 
@@ -5603,11 +5571,16 @@ def phase6_partition() -> None:
 
     # 1) run_ps 必须原样返回数组，不能折叠成首元素
 
-    probe = app.BASE_DIR / ".oc-selftest-arr.tmp"
+    probe = SANDBOX.parent / ".oc-selftest-arr.tmp"
 
     try:
 
-        probe.write_text(r"C:\Windows", encoding="utf-8")
+        # 数组契约只需两份非空样本，避免递归扫描实际系统目录。
+        first, second = SANDBOX.parent / "arr1", SANDBOX.parent / "arr2"
+        for folder in (first, second):
+            folder.mkdir()
+            (folder / "sample.txt").write_bytes(b"sample")
+        probe.write_text(str(first), encoding="utf-8")
 
         script = app.PS_STEAM_ORPHAN_SIZE.replace(
 
@@ -5641,7 +5614,7 @@ def phase6_partition() -> None:
 
         # 两个路径时必须是两个元素（早先这里恒为 1 个）
 
-        probe.write_text("C:\\Windows\nC:\\Windows\\System32", encoding="utf-8")
+        probe.write_text(f"{first}\n{second}", encoding="utf-8")
 
         script = app.PS_STEAM_ORPHAN_SIZE.replace(
 
@@ -6521,13 +6494,16 @@ def phase7_scoping_and_accel() -> None:
 
         # 必须作为顶层节点出现（不受展开深度限制）。
 
-        probe = os.path.join(f"{letter}:\\", "_oc_pin_probe", "deep", "target")
+        probe = ""
 
         ovq = {}
 
         try:
 
-            os.makedirs(probe, exist_ok=True)
+            pin_root = os.path.join(f"{letter}:/", "_oc_pin_probe-" + uuid.uuid4().hex)
+            os.mkdir(pin_root)
+            probe = os.path.join(pin_root, "deep", "target")
+            os.makedirs(probe)
 
             with open(os.path.join(probe, "x.bin"), "wb") as f:
 
@@ -6614,9 +6590,7 @@ def phase7_scoping_and_accel() -> None:
 
                 app.save_overrides(cur)
 
-            shutil.rmtree(os.path.join(f"{letter}:\\", "_oc_pin_probe"),
-
-                          ignore_errors=True)
+            shutil.rmtree(pin_root, ignore_errors=True)
 
         if ovq:
 
@@ -6698,17 +6672,16 @@ def phase7_scoping_and_accel() -> None:
 
         # 崩溃遗留的清理函数也要能用
 
-        bogus = os.path.join(tempfile.gettempdir(), "oc-wiztree-Z-999999.csv")
-
-        with open(bogus, "w", encoding="utf-8") as fh:
-
-            fh.write("x")
-
-        app.cleanup_stale_wiztree_exports()
-
-        check("启动时能清掉异常退出遗留的导出文件", not os.path.exists(bogus))
-
-
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory(prefix="oc-export-test-") as folder:
+            bogus = Path(folder) / "oc-wiztree-Z-999999-12abcdef.csv"
+            unrelated = Path(folder) / "oc-wiztree-Z-not-export.csv"
+            bogus.write_text("sample", encoding="utf-8")
+            unrelated.write_text("keep", encoding="utf-8")
+            with patch.object(tempfile, "gettempdir", return_value=folder):
+                app.cleanup_stale_wiztree_exports()
+            check("启动时能清掉异常退出遗留的导出文件", not bogus.exists())
+            check("保留非导出文件", unrelated.exists())
 
     # ---- 4) 无 WizTree 环境下的下钻能力（2026-09-30 放开，须持续可用）----
 
@@ -7936,5 +7909,11 @@ def main() -> int:
 
 if __name__ == "__main__":
 
-    sys.exit(main())
+    root = Path("C:/") / ("_ocleaner_selftest-" + uuid.uuid4().hex)
+    root.mkdir()
+    try:
+        SANDBOX = root / "sample"
+        sys.exit(main())
+    finally:
+        shutil.rmtree(root)
 

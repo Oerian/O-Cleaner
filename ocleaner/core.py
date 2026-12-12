@@ -37,7 +37,6 @@ import shutil
 import socket
 import stat
 import string
-import struct
 import subprocess
 import sys
 import ipaddress
@@ -1538,6 +1537,8 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
                     os.remove(prog_file)
                 except OSError:
                     pass
+        if not isinstance(r, dict):
+            return {"error": "扫描脚本返回格式异常", "nodes": []}
         if "error" in r:
             return {"error": r["error"], "nodes": []}
 
@@ -4383,12 +4384,6 @@ def _authenticode_info(path: str) -> tuple[str, str]:
         _AUTH_SIG_CACHE.pop(next(iter(_AUTH_SIG_CACHE)), None)
     _AUTH_SIG_CACHE[key] = res
     return res
-
-
-def _authenticode_status(path: str) -> str:
-    """返回 exe 的 Authenticode 签名校验状态（Valid / NotSigned / …）。"""
-    st, _subj = _authenticode_info(path)
-    return st
 
 
 def fetch_json(url: str, timeout: int = 20, max_bytes: int = 16 * 1024 * 1024):

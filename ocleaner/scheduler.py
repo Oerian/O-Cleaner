@@ -120,7 +120,9 @@ def _run_scheduled(s: dict) -> None:
     if not _core._CLEAN_LOCK.acquire(blocking=False):
         return
     try:
-        with _core._cross_process_lock("schedule"):
+        with _core._cross_process_lock("schedule", timeout=0) as acquired:
+            if not acquired:
+                return
             cur0 = schedule_state()
             if not cur0.get("enabled"):
                 return

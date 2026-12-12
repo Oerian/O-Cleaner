@@ -776,10 +776,10 @@ provided the program can determine whether the drive is the system drive (by che
 - **Analysis Center**: third primary view unifying eight specialized tools (Big Files, Duplicate Files, App Deep Clean, Bloatware Removal, Disk Snapshots, Downloads Organizer, Disk Migration, and System Slimming) in a consistent ranking-row layout with session caching and tab-switch race guards.
 - **System Slimming (Official Windows Tools)**: safely runs `DISM /StartComponentCleanup`, `powercfg -h on/off`, and Delivery Optimization cache cleanup via `%SystemRoot%\System32` binaries.
 - **One-click restore from Recycle Bin**: in "History → Details", entries moved to the Recycle Bin get a "↩ Restore" link (exact original-path matching).
-- **Disk Snapshots**: compare recent 7-day scan snapshots with a center-line growth/shrink chart (hover shows "then → now") and top-level New Files ranking (with top-300 cutoff filtering); 🔄 marks hot re-growth.
+- **Disk Snapshots**: Compare the nearest available samples over 1, 7 or 30 days. Missing folders are excluded and nested changes counted once. Newly listed files may already have existed.
 - **Full-drive search**: search file/folder names across the whole drive from the ranking header.
 - **App Deep Clean**: recursive measurement and structured breakdown for WeChat/WXWork/QQ/Jianying/Docker/HuggingFace/Ollama/pip/npm/Steam-shader caches — cache (dedicated whitelist Recycle Bin cleanup) / data / core semantics, with Rescan button.
-- **Disk Migration**: batch-move checked directories from any drive to another drive with an NTFS Junction left behind; merge + auto-rename and optional target subfolder supported; one-click restore.
+- **Disk Migration**: Close related applications and choose a new folder on another drive. Files are verified with SHA-256 before switching to a Junction. Review any leftover copies. Legacy merged folders require manual review.
 - **Bloatware Removal**: signature scan across HKLM/HKCU uninstall entries and all drive letters for 15 common bundled suites; two-stage removal (official uninstaller, then Recycle Bin leftover sweep + Uninstall-whitelist key removal) with Rescan button.
 - **Duplicate Files**: full-file SHA-256 verified groups in expandable ranking rows with cross-directory protection and Recycle Bin cleanup.
 - **Downloads Organizer**: checkbox cleanup to Recycle Bin + undoable one-click archive by type (top-level files only, preserving existing subfolders) + inline Explorer reveal for subfolders.

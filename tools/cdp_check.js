@@ -83,7 +83,7 @@ class CDP {
 
 (async () => {
   const bin = await findBrowser();
-  const profile = path.join(os.tmpdir(), "oc_cdp_" + Date.now().toString(36));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "oc_cdp_"));
   const port = 9200 + Math.floor(Math.random() * 300);
   console.log(`  浏览器: ${path.basename(bin)}  调试端口: ${port}`);
 
@@ -580,9 +580,9 @@ class CDP {
   // 排行只剩 1 条真实行，下钻断言全线失据。这里先在测试盘造几个达标目录
   // （稀疏文件秒级完成，扫描后清理），保证任何机器上都有确定的数据形态。
   // 直接用本机 Node fs 写到扫描盘（服务与测试同机执行，路径一致）。
-  const _seedRoot = `${scanDrive}:\\_oc_cdp_seed`;
+  let _seedRoot;
   try {
-    fs.mkdirSync(_seedRoot, { recursive: true });
+    _seedRoot = fs.mkdtempSync(`${scanDrive}:\\_oc_cdp_seed-`);
     for (let i = 0; i < 4; i++) {
       const dir = path.join(_seedRoot, `big${i}`);
       fs.mkdirSync(dir, { recursive: true });
@@ -1980,11 +1980,11 @@ class CDP {
       return { hidN: names.size,
                leaked: rowNames.filter(n => names.has(n)).length,
                aggRow: !!document.querySelector('#fsChart .vrow-wrap.hagg'),
-               // 期望行数：可见项经既有 size>0 过滤 + 前 30 截断，再 + 合并行
+               // 期望行数：本层视图含 0 B 项 + 前 100 截断，再 + 合并行
                expect: (() => {
                  if (typeof fsLayerParts !== 'function') return -1;
-                 const nz = fsLayerParts().vis.filter(n => n.size > 0).length;
-                 return Math.min(nz, 30) + 1;
+                 const nz = fsLayerParts().vis.length;
+                 return Math.min(nz, 100) + 1;
                })(),
                domRows: document.querySelectorAll('#fsChart .vrow-wrap').length };
     })()`);
@@ -2266,7 +2266,7 @@ class CDP {
 
   // 清理全盘扫描段造的种子数据（60MB×4 稀疏文件，逻辑体积不小，不留盘）
   try {
-    fs.rmSync(`${scanDrive}:\\_oc_cdp_seed`, { recursive: true, force: true });
+    if (_seedRoot) fs.rmSync(_seedRoot, { recursive: true, force: true });
   } catch (e) {}
 
   // 截图

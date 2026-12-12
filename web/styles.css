@@ -83,7 +83,7 @@
     .vfill,.ract,button,.bar2 > i{transition:none!important}
   }
   button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,.vrow:focus-visible,summary:focus-visible{
-    outline:2px solid var(--accent);outline-offset:2px
+    outline:none;box-shadow:inset 0 0 0 1.5px var(--line2),inset 0 0 10px var(--accent-soft)
   }
   /* 小视口吸顶头收敛（#42）：矮窗口里头部压到一行、去副标题与毛玻璃重绘，
      省下的每一像素都还给内容区（800×600 下头部原来占两行）。 */

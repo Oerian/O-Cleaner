@@ -687,16 +687,6 @@ function renderDisk(d) {
    5 次）③类型分布（全盘扫描的扩展名柱状图）。用户点页签自选，localStorage
    （oc-diskwid）记住选择。趋势数据来自 /__oc__/disk-trend（record_disk_
    snapshot 每盘每日一条，同日空间变化才更新）。 */
-function cssVar(name, fallback) {
-  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return v || fallback;
-}
-function hexToRgba(hex, alpha) {
-  let h = hex.replace("#", "");
-  if (h.length === 3) h = [...h].map(c => c + c).join("");
-  const n = parseInt(h, 16);
-  return `rgba(${(n >> 16) & 255},${n >> 8 & 255},${n & 255},${alpha})`;
-}
 let DISK_TREND = null;
 let _dwWid = (() => {
   try {
@@ -1505,18 +1495,6 @@ let GAMES = null;   // 全平台游戏库（/​__oc__/games）：Epic/GOG 从�
 const recycleSel = new Map();
 // confirmDialog 当前弹窗的行清单：doClean 逐个删回收项时按行号打勾反馈
 let cleanRows = [];
-// 删除确认弹窗「不再显示长说明」的持久化开关：高频批量删残留时
-// 少读一遍长文案；compact 弹窗里随时可「恢复完整提示」。
-const RISK_KEY = "oc-delrisk";
-function riskCompact() {
-  try { return localStorage.getItem(RISK_KEY) === "1"; } catch (_) { return false; }
-}
-function setRiskCompact(v) {
-  try {
-    if (v) localStorage.setItem(RISK_KEY, "1");
-    else localStorage.removeItem(RISK_KEY);
-  } catch (_) {}
-}
 
 async function loadSteam(force) {
   if (STEAM && !force) return STEAM;
@@ -1799,13 +1777,6 @@ function renderSteamPage() {
         $("stOrphanBody").querySelectorAll(".ock").forEach(b => { b.checked = false; });
         syncRecycle();
       });
-      $("stOrphanToggle").addEventListener("click", () => {
-        stOrphanOpen = !stOrphanOpen;
-        $("stOrphanBody").style.display = stOrphanOpen ? "" : "none";
-        $("stOrphanToggle").querySelector(".ochev").textContent = stOrphanOpen ? "▾" : "▸";
-        try { localStorage.setItem(ORPHAN_OPEN_KEY, stOrphanOpen ? "1" : "0"); }
-        catch (_) {}
-      });
       syncRecycle();   // 残留行默认勾选：直接反映到主清理按钮
     } else {
       $("stOrphanPanel").style.display = "none";
@@ -1824,6 +1795,24 @@ function renderSteamPage() {
       e.stopPropagation();
       await revealPath(b.dataset.reveal);
     }));
+}
+
+{
+  const toggleOrphanPanel = () => {
+    stOrphanOpen = !stOrphanOpen;
+    $("stOrphanBody").style.display = stOrphanOpen ? "" : "none";
+    const chev = $("stOrphanToggle").querySelector(".ochev");
+    if (chev) chev.textContent = stOrphanOpen ? "▾" : "▸";
+    try { localStorage.setItem(ORPHAN_OPEN_KEY, stOrphanOpen ? "1" : "0"); }
+    catch (_) {}
+  };
+  $("stOrphanToggle").addEventListener("click", toggleOrphanPanel);
+  $("stOrphanToggle").addEventListener("keydown", e => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      toggleOrphanPanel();
+    }
+  });
 }
 
 /** Epic / GOG 区块：有游戏才显示对应面板；每行给平台徽章、体积与详情弹窗。 */
@@ -1989,6 +1978,10 @@ async function openReceiptsArchive() {
         <input type="text" id="rcpQ" placeholder="${esc(t("rcp.ph", "按路径 / 目录名 / 触发方式搜索回执…"))}" style="flex:1;min-width:0">
         <button class="tiny" id="rcpGo">${t("rcp.search", "搜索")}</button>
       </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <button class="tiny" id="rcpMove">${t("rcp.move", "查看搬家记录与迁回")}</button>
+        <button class="tiny" id="rcpUndo">${t("rcp.undo", "查看下载整理与撤销")}</button>
+      </div>
       <div id="rcpList"><div class="empty"><span class="spin"></span> ${t("rcp.loading", "正在加载回执档案…")}</div></div>
       <div style="text-align:right;padding-top:10px">
         <button class="tiny" id="rcpClose">${t("cc.close", "关闭")}</button>
@@ -1996,6 +1989,12 @@ async function openReceiptsArchive() {
     </div>`;
   $("mask").classList.add("on");
   $("rcpClose").addEventListener("click", closeModal);
+  for (const [id, tool] of [["rcpMove", "jm"], ["rcpUndo", "dl"]]) {
+    $(id).addEventListener("click", () => {
+      closeModal();
+      openAnalysis(tool);
+    });
+  }
   const loadList = async () => {
     const q = ($("rcpQ") ? $("rcpQ").value : "").trim();
     const box = $("rcpList");
@@ -3368,8 +3367,6 @@ function renderOverview() {
         : ""}
     </div>` : ""}
     <div style="margin-top:15px;padding-top:13px;border-top:1px solid var(--line)">
-      <div style="color:var(--dim2);font-size:11.5px;margin-bottom:3px">
-        ${t("fs.mixHead","扫到的内容里，可清理与需保留的比例")}</div>
       <div class="clbar">
         <i class="c" style="width:${(cleanSum/mix*100).toFixed(1)}%"></i>
         <i class="k" style="width:${((keepSum+unkSum)/mix*100).toFixed(1)}%"></i>
@@ -3575,12 +3572,13 @@ function renderChart() {
   // （快速扫描量不出隐藏系统文件），但组本身必须可见，否则归组形同虚设。
   // 「隐藏项」页签同理：NTFS 元文件与未量出体积的隐藏目录也要列出来，
   // 否则用户会觉得「明明有隐藏项却没显示」。
-  const keepZero = n => n.hidden_group || (fsMode === "hidden");
+  const keepZero = n => n.hidden_group || fsMode === "hidden" || fsMode === "dirs" || fsMode === "files";
+  const rowCap = (fsMode === "dirs" || fsMode === "files") ? 100 : 30;
   rows = rows.filter(n => n.size > 0 || keepZero(n))
     .sort(FS_SORT === "name"
       ? (a, b) => String(a.name).localeCompare(String(b.name), "zh-Hans-CN")
       : (a, b) => b.size - a.size)
-    .slice(0, 30);
+    .slice(0, rowCap);
 
   // 隐藏项合并行：主列表（本层/全盘最大/全部可清理）
   // 不再出现单独的系统隐藏项 —— 合成一行「隐藏项（n 项）」，点击就地展开
@@ -3658,14 +3656,6 @@ function renderChart() {
       try { localStorage.setItem("oc_fs_sort", FS_SORT); } catch (_) {}
       renderChart();
     }));
-
-  $("fsChartHint").textContent =
-    fsMode === "biggest" ? t("fs.hintBiggest","跨全部层级按体积排序的大项（已剔除中间容器目录）")
-    : fsMode === "clean" ? t("fs.hintClean","整棵树里所有被判定为可清理的项目")
-    : fsMode === "hidden" ? t("fs.hintHidden","资源管理器默认不显示的项（$RECYCLE.BIN、System Volume Information、NTFS 元文件、带隐藏属性的目录与文件）。点页签随时切回，不必层层返回")
-    : t("fs.hintDrill","点击目录下钻看子项，点击文件看详情")
-      + (FS.subdir_ready ? t("fs.hintWizOn","（已开启 WizTree 加速，可任意层下钻）")
-                         : t("fs.hintWizOff","（未装 WizTree，深层下钻会现场扫描，稍慢但可用）"));
 
   if (!rows.length) {
     // 本层真的没有可显示的项。注：2026-10-30 起本层隐藏项会合成一行显示，
@@ -5072,6 +5062,7 @@ async function openDupFiles() {
         .replace("{n}", g2.length)
         .replace("{v}", fmt((r.floor_mb || 100) * 1024 * 1024))}</span></h2>
     <div class="mbody">
+    <div class="hint">${t("dup.space", "按分配空间保守估算，至少保留一份。多硬链接文件已排除，— 表示无法测量。移入回收站不会立即释放空间。")}</div>
     ${g2.length ? `<div class="d" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
       <button class="tiny" id="dupAll">${t("dup.all", "一键全选所有副本")}</button>
       <button class="tiny" id="dupKeepNew">${t("dup.keepNew", "保留最新")}</button>
@@ -5105,8 +5096,8 @@ async function openDupFiles() {
           ${g.xdir ? `<span class="vbadge keep">⚠ ${t("dup.xdirTag", "跨目录")}</span>
           <label style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;color:var(--warn-fg)">
             <input type="checkbox" class="xdirAck" data-i="${i}">${t("dup.xdirAck2", "确认冗余")}</label>`
-                   : `<span class="hint">${t("dup.samedir", "同目录副本（备份/导出类），可放心清理")}</span>`}
-          <span class="fsize">${t("dup.wasted", "可回收 {v}").replace("{v}", g.wasted_h)}</span>
+                   : `<span class="hint">${t("dup.samedir", "同目录副本，请核对用途")}</span>`}
+          <span class="fsize">${t("dup.wasted", "预计可释放 {v}").replace("{v}", g.wasted_h)}</span>
         </div>
         <div class="vtrack"><i class="vfill" style="width:${w0}%"></i></div>
         <div class="vdesc">${i + 1} · ${t("dup.sameSize", "{n} 个互为副本，每个 {v}")
@@ -5117,14 +5108,14 @@ async function openDupFiles() {
         ${g.files.map(f => {
           if (f === base || f.path === base.path) {
             return `<div class="logrow">
-            <div class="t"><span style="word-break:break-all">🔒 <b>${t("dup.keep", "保留基准")}</b> · ${esc(f.path)}</span>
+            <div class="t"><span style="word-break:break-all">🔒 <b>${t("dup.keep", "保留基准")}</b> · ${esc(f.path)} · ${t("dup.allocated", "占用")} ${esc(f.allocated_h)}</span>
             ${f.mtime_h ? `<span class="hint" style="margin-left:6px">${esc(f.mtime_h)}</span>` : ""}</div></div>`;
           }
           return `<div class="logrow">
           <div class="t"><label style="cursor:pointer;display:flex;align-items:center;gap:8px">
           <input type="checkbox" class="dupChk" data-p="${esc(f.path)}" data-mtime="${f.mtime || 0}"
             ${g.xdir ? "disabled" : ""} ${selPaths.has(f.path) ? "checked" : ""}>
-          <span style="min-width:0;flex:1;word-break:break-all">${esc(f.path)}</span>
+          <span style="min-width:0;flex:1;word-break:break-all">${esc(f.path)} · ${t("dup.allocated", "占用")} ${esc(f.allocated_h)}</span>
           ${f.mtime_h ? `<span class="hint" style="flex:none">${esc(f.mtime_h)}</span>` : ""}</label>
           <a href="javascript:void(0)" class="rcpt" data-p="${esc(f.path)}"
              style="margin-left:6px">${t("bf.reveal", "打开位置")}</a></div></div>`;
@@ -5502,9 +5493,7 @@ async function openJunctionMove() {
           <select id="jmDrive" style="width:100%">${others.map(d0 => `<option>${d0}:</option>`).join("")}</select></div>
         <div class="d"><label>${t("jm.sub", "目标子文件夹（可选，自动创建）：")}</label>
           <input type="text" id="jmSub" style="width:100%" placeholder="${t("jm.subPh", "留空 = 迁到目标盘根目录下")}"></div>
-        <div class="d"><label style="cursor:pointer"><input type="checkbox" id="jmMerge" checked>
-          ${t("jm.merge", "目标已存在时合并并入（同名文件自动重命名）")}</label></div>
-        <div class="d hint">${t("jm.warn", "过程：占用预检 → 整树拷贝 → 双向校验 → 建 Junction → 删暂存（断电可恢复）。可随时从搬家记录一键迁回。")}</div>
+        <div class="d hint">${t("jm.warn", "请关闭相关程序。目标必须是新目录，复制后将逐文件校验内容；已有目录不会合并。")}</div>
         <div style="text-align:right;padding-top:10px">
           <button class="go" id="jmGo">${t("jm.go", "开始批量搬家")}</button>
           <button class="tiny" id="jmClose">${t("cc.close", "关闭")}</button></div></div>`;
@@ -5524,8 +5513,8 @@ async function openJunctionMove() {
           (src.split(":").pop() || "").replace(/^\\/, "");
         const r0 = await apiJSON(`${API}/__oc__/junction-move`, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ src, dst, merge: $("jmMerge").checked }) });
-        results.push({ src, ok: !r0.error, err: r0.error || "",
+          body: JSON.stringify({ src, dst }) });
+        results.push({ src, ok: !r0.error, err: r0.error || r0.note || "",
                        files: r0.files || 0 });
         if (r0.error && /占用|护栏|拒绝/.test(r0.error)) break;
       }
@@ -5533,7 +5522,7 @@ async function openJunctionMove() {
       const okN = results.filter(r0 => r0.ok).length;
       toast(t("jm.batchDone", "批量搬家完成：{ok}/{total} 个目录成功")
         .replace("{ok}", okN).replace("{total}", results.length)
-        + (okN < results.length ? " · " + results.filter(r0 => !r0.ok)
+        + (results.some(r0 => r0.err) ? " · " + results.filter(r0 => r0.err)
             .map(r0 => r0.src + "：" + r0.err).join("；") : ""));
       openJunctionMove();
     });
@@ -5554,9 +5543,7 @@ async function openJunctionMove() {
         : `<span class="hint">${t("jm.noDrive", "未发现其他本地盘")}</span>`}</div>
       <div class="d" id="jmCustomRow" style="display:none"><label>${t("jm.path", "目标路径：")}</label>
         <input type="text" id="jmDst" style="width:100%" placeholder="D:\\Moved\\SomeApp"></div>
-      <div class="d"><label style="cursor:pointer"><input type="checkbox" id="jmMerge">
-        ${t("jm.merge", "目标已存在时合并并入（同名文件自动重命名，适用于误装到 C 盘的绿色软件）")}</label></div>
-      <div class="d hint">${t("jm.warn", "过程：占用预检 → 整树拷贝 → 双向校验 → 建 Junction → 删暂存（断电可恢复）。可随时从搬家记录一键迁回。")}</div>
+      <div class="d hint">${t("jm.warn", "请关闭相关程序。目标必须是新目录，复制后将逐文件校验内容；已有目录不会合并。")}</div>
       <div style="text-align:right;padding-top:10px">
         <button class="go" id="jmGo">${t("jm.go", "开始搬家")}</button>
         <button class="tiny" id="jmClose">${t("cc.close", "关闭")}</button></div></div><div id="jmRecs"></div>`;
@@ -5598,7 +5585,7 @@ async function openJunctionMove() {
     try {
       const r = await apiJSON(`${API}/__oc__/junction-move`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ src, dst, merge: $("jmMerge").checked }) });
+        body: JSON.stringify({ src, dst }) });
       if (r.error) {
         toast(r.error + (r.locked ? "\n" + r.locked.join("\n") : ""));
         return;
@@ -5621,7 +5608,10 @@ async function openJunctionMove() {
   if (list.length && recBox) {
     recBox.innerHTML = `<div class="mbody"><h3>${t("jm.records", "搬家记录（一键迁回）")}</h3>
       ${list.map(r0 => `<div class="logrow"><div class="t">${esc(r0.src)} → ${esc(r0.dst)}
-        <a href="javascript:void(0)" class="rcpt jm-rest" data-s="${esc(r0.src)}">${t("jm.restore", "迁回")}</a></div></div>`).join("")}
+        ${r0.state === "active" && r0.note ? esc(r0.note) : ""}
+        ${r0.merged || (r0.state && r0.state !== "active")
+          ? esc(r0.note || [t("jm.review", "需人工核对"), r0.state, r0.backup, r0.staging].filter(Boolean).join(" · "))
+          : `<a href="javascript:void(0)" class="rcpt jm-rest" data-s="${esc(r0.src)}">${t("jm.restore", "迁回")}</a>`}</div></div>`).join("")}
       </div>`;
     [...recBox.querySelectorAll(".jm-rest")].forEach(a =>
       a.addEventListener("click", async () => {
@@ -5629,7 +5619,7 @@ async function openJunctionMove() {
           const rr = await apiJSON(`${API}/__oc__/junction-restore`, {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ src: a.dataset.s }) });
-          toast(rr.error || t("jm.restored", "已迁回原位"));
+          toast(rr.error || rr.note || t("jm.restored", "已迁回原位"));
           if (_anSeq === anSeq) openJunctionMove();
         } catch (ex) {
           toast(ex && ex.message || String(ex));
@@ -5684,38 +5674,27 @@ async function openSnapDiff(selDrive) {
   const drv0 = drvSel[0] || "C";
   $("modal").innerHTML = `<h2>${t("sd.title", "磁盘快照")}</h2>
     <div class="mbody">
+      <label>${t("sd.range", "对比间隔")} <select id="sdDays">
+        ${[1, 7, 30].map(n => `<option value="${n}" ${n === 7 ? "selected" : ""}>${n} ${t("sd.days", "天")}</option>`).join("")}
+      </select></label>
       <div id="sdBody"><div class="empty"><span class="spin"></span>
         ${t("sd.loading", "正在对比扫描快照…")}</div></div>
     </div>`;
+  let sdRequest = 0;
   const load0 = async () => {
+    const request = ++sdRequest;
     const r = await apiJSON(`${API}/__oc__/snapshot/diff`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ drive: drv0, days: 7 }) }).catch(e0 => ({ error: String(e0) }));
-    if (_anSeq !== anSeq) return;  // 用户已切走：旧结果作废，不覆盖新页签
+      body: JSON.stringify({ drive: drv0, days: Number($("sdDays").value) }) }).catch(e0 => ({ error: String(e0) }));
+    if (_anSeq !== anSeq || request !== sdRequest) return;
     const box = $("sdBody");
     if (!box) return;
     if (!r || r.error) { box.innerHTML = `<div class="empty">${esc((r && r.error) || t("up.fail", "检查失败"))}</div>`; return; }
     const d0 = r.diff || [];
     const nf = r.new_files || [];
-    // 变化区重构为**中线柱状图**——共用中央基线，
-    // 增长向上（暖色）、回落向下（绿色），每根柱即今昔对比条柱
-    // （tooltip：当时 → 现在）；两级路径聚合让条目更丰富（修复「只显示
-    // 较少条目」）；盘根排除：整盘基数巨大压扁柱形。
-    const dff = d0.filter(x => x.path.replace(/[\\/]$/, "").length > 2);
-    const agg2 = rows0 => {
-      const m0 = new Map();
-      for (const x of rows0) {
-        const nm = x.path.replace(/^.:\\/, "").split(/[\\/]/)[0] || "系统隐藏项";
-        const g0 = m0.get(nm) || { name: nm, delta: 0, then: 0, now: 0,
-          new: false, path: x.path };
-        g0.delta += x.delta; g0.now += x.now || 0; g0.then += x.then || 0;
-        if (x.new) g0.new = true;
-        m0.set(nm, g0);
-      }
-      return [...m0.values()];
-    };
-    const spine = agg2(dff).sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
-      .slice(0, 14);
+    const spine = d0.slice(0, 14);
+    const other = d0.find(x => x.delta * d0[0].delta < 0);
+    if (other && !spine.includes(other)) spine[spine.length - 1] = other;
     const maxAbs = Math.max(1, ...spine.map(x => Math.abs(x.delta)));
     const spineChart = spine.length ? `<div class="spinechart">${spine.map(x => {
       const up = x.delta > 0;
@@ -5724,11 +5703,14 @@ async function openSnapDiff(selDrive) {
       const col = up
         ? `<div class="shalf up"><span class="sval">+${fmt(Math.abs(x.delta))}</span><i style="height:${h0}%"></i></div><div class="shalf down"></div>`
         : `<div class="shalf up"></div><div class="shalf down"><i style="height:${h0}%"></i><span class="sval">−${fmt(Math.abs(x.delta))}</span></div>`;
-      return `<div class="scol" title="${tip}">${col}<div class="saxis"></div><b class="slab">${esc(x.name.slice(0, 18))}</b></div>`;
-    }).join("")}</div>` : `<div class="empty">${t("sd.noDiff", "两次快照之间没有目录体积变化")}</div>`;
+      return `<div class="scol" title="${tip}">${col}<div class="saxis"></div><b class="slab">${esc(x.path.replace(/^.:\\/, "").slice(0, 18))}</b></div>`;
+    }).join("")}</div>` : `<div class="empty">${t("sd.noDiff", "可比较的目录没有体积变化")}</div>`;
     box.innerHTML = `
+      <div class="t"><b>${esc(r.past_date)} → ${esc(r.latest_date)}</b></div>
+      <div class="d">${t("sd.compared", "可比目录变化")}　+${fmt(r.growth_bytes)}　−${fmt(r.shrink_bytes)}</div>
+      <div class="d hint">${t("sd.unknown", "单侧缺失的目录未计入，结果仅覆盖已采样目录。缺失数")} ${r.unmatched_dirs}</div>
       ${spineChart}
-      <div class="t" style="margin-top:14px"><b>${t("sd.nfTitle", "新增文件")}</b>
+      <div class="t" style="margin-top:14px"><b>${t("sd.nfTitle", "新入榜的大文件")}</b>
         ${nf.length ? `<span class="hint">${t("sd.nfN", "{n} 个 · 共 {v}")
           .replace("{n}", r.new_files_total).replace("{v}", esc(r.new_files_size))}</span>` : ""}</div>
       ${nf.length && r.files_available ? (() => {
@@ -5760,7 +5742,7 @@ async function openSnapDiff(selDrive) {
             <span class="fsize">${fmt(g0.size)}</span>
           </div>
           <div class="vtrack"><i class="vfill" style="width:${w0}%;background:linear-gradient(90deg,var(--warn),var(--danger))"></i></div>
-          <div class="vdesc">${t("sd.nfDesc", "新增文件 · 点击「展开」查看子项明细")}</div>
+          <div class="vdesc">${t("sd.nfDesc", "新入榜不一定是新建文件 · 展开查看明细")}</div>
         </div>
         <div class="vrow-kids" id="nfk${gi}" style="display:none">
           ${g0.files.map(f0 => `
@@ -5774,9 +5756,10 @@ async function openSnapDiff(selDrive) {
         }).join("");
       })()
         : `<div class="empty">${r.files_available
-            ? t("sd.nfNone", "没有新增文件")
+            ? t("sd.nfNone", "没有新入榜的大文件")
             : t("sd.nfOld", "对比基线太老（当时还没有文件清单）——明天再对比即可看到新增文件")}</div>`}`;
   };
+  $("sdDays").addEventListener("change", load0);
   await load0();
 }
 
@@ -6234,7 +6217,10 @@ document.addEventListener("keydown", e => {
     }
     return;
   }
-  if (view === "steam") { switchView("full"); toast(t("toast.backFull","已返回扫描概览")); }
+  if (view === "steam" || view === "analysis") {
+    switchView("full");
+    toast(t("toast.backFull","已返回扫描概览"));
+  }
 });
 
 /* 键盘导航（#38）：占用排行里 ↑↓ 移动焦点、空格勾选/取消、Enter 下钻。
