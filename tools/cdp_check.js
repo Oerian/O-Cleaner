@@ -2036,6 +2036,26 @@ class CDP {
     }
   } catch (e) { INFO.push(`隐藏项合并异常: ${e.message}`); }
 
+  // 回执必须覆盖在工具上方，关闭后保留分析页的输入与结果。
+  const panelCheck = await evaluate(`(async () => {
+    openAnalysis("snap");
+    const range = document.getElementById("sdDays");
+    const tabs = document.querySelectorAll("#anTabs button").length;
+    try {
+      await openReceiptsArchive();
+      const dialog = document.getElementById("modal");
+      const mask = document.getElementById("mask");
+      const visible = dialog.parentNode === mask && mask.classList.contains("on")
+        && getComputedStyle(mask).display !== "none";
+      document.getElementById("rcpClose").click();
+      return visible && tabs === 8 && !!range && range === document.getElementById("sdDays");
+    } finally {
+      closeModal();
+      showFullView();
+    }
+  })()`);
+  check("分析中心八项工具与回执弹窗独立，关闭后保留快照面板", panelCheck);
+
   // JS 报错
   const real = errors.filter(e => !/favicon/i.test(e));
   check("无 JS 控制台报错/异常", real.length === 0, real.slice(0, 2).join(" | "));

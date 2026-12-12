@@ -2992,9 +2992,10 @@ function switchView(name) {
   view = name;
   document.body.dataset.view = name;   // CSS 据此压掉游戏页的盘符卡选中高亮
   if (name !== "analysis") {
-    const m = $("modal"), mask = $("mask");
-    if (m && mask && m.parentElement !== mask) mask.appendChild(m);
-    if (mask) mask.classList.remove("on");
+    ++_anSeq;
+    JM_BATCH = null;
+    $("analysisStage").replaceChildren();
+    $("mask").classList.remove("on");
   }
   $("fullView").style.display = name === "full" ? "flex" : "none";
   $("steamView").style.display = name === "steam" ? "flex" : "none";
@@ -4884,10 +4885,9 @@ function renderBfRows() {
 }
 async function openBigFiles() {
   const anSeq = ++_anSeq;
-  $("modal").innerHTML = `<h2>${t("bf.title", "全盘大文件排行")}</h2>
+  $("analysisStage").innerHTML = `<h2>${t("bf.title", "全盘大文件排行")}</h2>
     <div class="mbody"><div class="empty"><span class="spin"></span>
       ${t("bf.loading", "正在全盘遍历大文件（管理员 + NTFS 时由 MFT 引擎秒级完成）…")}</div></div>`;
-  $("mask").classList.add("on");
   let r;
   try {
     r = await apiJSON(`${API}/__oc__/bigfiles`, {
@@ -4899,11 +4899,11 @@ async function openBigFiles() {
   }
   if (_anSeq !== anSeq) return;  // 用户已切走：旧结果作废，不覆盖新页签
   if (!r || r.error) {
-    $("modal").innerHTML = `<h2>${t("bf.title", "全盘大文件排行")}</h2>
+    $("analysisStage").innerHTML = `<h2>${t("bf.title", "全盘大文件排行")}</h2>
       <div class="mbody"><div class="empty">${esc((r && r.error) || t("up.fail", "检查失败"))}</div>
       <div style="text-align:right;padding-top:10px">
         <button class="tiny" id="bfClose">${t("cc.close", "关闭")}</button></div></div>`;
-    $("bfClose").addEventListener("click", closeModal);
+    $("bfClose").addEventListener("click", showFullView);
     return;
   }
   _bfFiles = r.files || [];
@@ -4919,7 +4919,7 @@ async function openBigFiles() {
     if (e0) _bfExtMap.set(e0, (_bfExtMap.get(e0) || 0) + 1);
   }
   const _bfExtOpts = [..._bfExtMap.entries()].sort((a, b) => b[1] - a[1]);
-  $("modal").innerHTML = `<h2>${t("bf.title", "全盘大文件排行")}
+  $("analysisStage").innerHTML = `<h2>${t("bf.title", "全盘大文件排行")}
       <span class="hint">${t("bf.n", "前 {n} 名").replace("{n}", _bfFiles.length)}
         · ${r.engine === "wiztree" ? "WizTree MFT"
           : r.engine === "mft" ? "内置 MFT" : "PowerShell"}</span></h2>
@@ -4997,7 +4997,7 @@ async function openBigFiles() {
       body: JSON.stringify({ path: a.dataset.p, select: true }),
     });
   });
-  $("bfClose").addEventListener("click", closeModal);
+  $("bfClose").addEventListener("click", showFullView);
 }
 
 /* 重复大文件（#34）：基于全盘扫描明细缓存，同体积分组 + 首尾 1MB 采样
@@ -5005,13 +5005,15 @@ async function openBigFiles() {
    只读不删 —— 删哪个由用户拿着路径自己决定。 */
 async function openDupFiles() {
   const anSeq = ++_anSeq;
-  $("modal").innerHTML = `<h2>${t("dup.title", "重复大文件")}</h2>
+  $("analysisStage").innerHTML = `<h2>${t("dup.title", "重复大文件")}</h2>
     <div class="mbody"><div class="empty"><span class="spin"></span>
       ${t("dup.loading", "正在核对采样哈希（基于扫描缓存，很快）…")}</div>
       <div id="dupProg" class="hint" style="margin-top:8px"></div></div>`;
   const progTimer = setInterval(async () => {
+    if (_anSeq !== anSeq) { clearInterval(progTimer); return; }
     try {
       const pr = await apiJSON(`${API}/__oc__/dupfiles/progress`);
+      if (_anSeq !== anSeq) return;
       const el = $("dupProg");
       if (el && pr.phase === "hashing" && pr.total > 0)
         el.textContent = t("dup.prog", "全量哈希核验中：{done}/{total} 个文件")
@@ -5031,11 +5033,11 @@ async function openDupFiles() {
   }
   if (_anSeq !== anSeq) return;  // 用户已切走：旧结果作废，不覆盖新页签
   if (!r || r.error) {
-    $("modal").innerHTML = `<h2>${t("dup.title", "重复大文件")}</h2>
+    $("analysisStage").innerHTML = `<h2>${t("dup.title", "重复大文件")}</h2>
       <div class="mbody"><div class="empty">${esc((r && r.error) || t("up.fail", "检查失败"))}</div>
       <div style="text-align:right;padding-top:10px">
         <button class="tiny" id="dupClose">${t("cc.close", "关闭")}</button></div></div>`;
-    $("dupClose").addEventListener("click", closeModal);
+    $("dupClose").addEventListener("click", showFullView);
     return;
   }
   const g2 = (r.groups || []);
@@ -5057,7 +5059,7 @@ async function openDupFiles() {
     const dot = nm.lastIndexOf(".");
     return dot > 0 ? nm.slice(dot) : "";
   }).filter(Boolean))].sort();
-  $("modal").innerHTML = `<h2>${t("dup.title", "重复大文件")}
+  $("analysisStage").innerHTML = `<h2>${t("dup.title", "重复大文件")}
       <span class="hint">${t("dup.n", "{n} 组 · 门槛 {v}")
         .replace("{n}", g2.length)
         .replace("{v}", fmt((r.floor_mb || 100) * 1024 * 1024))}</span></h2>
@@ -5128,13 +5130,13 @@ async function openDupFiles() {
     <div style="text-align:right;padding-top:10px">
       <span class="hint">${t("dup.useGlobal", "勾选后用底部全局「清理选中项」按钮执行")}</span>
       <button class="tiny" id="dupClose">${t("cc.close", "关闭")}</button></div></div>`;
-  $("dupClose").addEventListener("click", closeModal);
+  $("dupClose").addEventListener("click", showFullView);
   const syncPicked = () => {
-    const n = document.querySelectorAll("#modal .dupChk:checked").length;
+    const n = document.querySelectorAll("#analysisStage .dupChk:checked").length;
     const el = $("dupPickedN");
     if (el) el.textContent = t("dup.pickedN", "已勾选 {n} 个副本")
       .replace("{n}", n);
-    document.querySelectorAll("#modal .vrow-wrap[data-gsize]").forEach(w0 => {
+    document.querySelectorAll("#analysisStage .vrow-wrap[data-gsize]").forEach(w0 => {
       const gChk = w0.querySelector(".dupGChk");
       const kids = [...w0.querySelectorAll(".dupChk")].filter(c => !c.disabled);
       if (!gChk || !kids.length) return;
@@ -5150,7 +5152,7 @@ async function openDupFiles() {
   };
   const applyPreset = () => {
     const minv = parseInt(($("dupPreset") || {}).value || "0", 10);
-    document.querySelectorAll("#modal .vrow-wrap[data-gsize]").forEach(w0 => {
+    document.querySelectorAll("#analysisStage .vrow-wrap[data-gsize]").forEach(w0 => {
       if (w0.style.display === "none") return;
       const grp = w0.dataset.gsize;
       w0.querySelectorAll(".dupChk").forEach(c => {
@@ -5165,16 +5167,16 @@ async function openDupFiles() {
   };
   const expandAllDupKids = () => {
     // 勾选结果在收起的明细里看不见——操作后自动展开全部组（2026-11-17）
-    document.querySelectorAll("#modal .vrow-wrap[data-gsize] .vrow-kids")
+    document.querySelectorAll("#analysisStage .vrow-wrap[data-gsize] .vrow-kids")
       .forEach(k0 => { k0.style.display = ""; });
-    document.querySelectorAll("#modal .dupexp").forEach(b0 => {
+    document.querySelectorAll("#analysisStage .dupexp").forEach(b0 => {
       b0.textContent = t("sub.collapse", "收起 ▴");
     });
   };
   const allBtn = $("dupAll"), noneBtn = $("dupNone"), presetEl = $("dupPreset");
   const keepNewBtn = $("dupKeepNew"), keepOldBtn = $("dupKeepOld"), extEl = $("dupExt");
   const pickByTime = keepNewest => {
-    document.querySelectorAll("#modal .vrow-wrap[data-gsize]").forEach(w0 => {
+    document.querySelectorAll("#analysisStage .vrow-wrap[data-gsize]").forEach(w0 => {
       if (w0.style.display === "none" || w0.dataset.xdir === "1") return;
       const chks = [...w0.querySelectorAll(".dupChk")].filter(c => !c.disabled);
       if (!chks.length) return;
@@ -5202,7 +5204,7 @@ async function openDupFiles() {
   if (extEl) extEl.addEventListener("change", () => {
     const want = extEl.value;
     let shown = 0;
-    document.querySelectorAll("#modal .vrow-wrap[data-gsize]").forEach(w0 => {
+    document.querySelectorAll("#analysisStage .vrow-wrap[data-gsize]").forEach(w0 => {
       const ok = !want || w0.dataset.ext === want;
       w0.style.display = ok ? "" : "none";
       if (ok) shown++;
@@ -5212,7 +5214,7 @@ async function openDupFiles() {
   });
   if (allBtn) allBtn.addEventListener("click", () => {
     // 一键全选跳过跨目录组（data-xdir=1）与当前被扩展名筛选隐藏的组
-    document.querySelectorAll("#modal .vrow-wrap[data-gsize]").forEach(w0 => {
+    document.querySelectorAll("#analysisStage .vrow-wrap[data-gsize]").forEach(w0 => {
       if (w0.style.display === "none" || w0.dataset.xdir === "1") return;
       w0.querySelectorAll(".dupChk").forEach(c => {
         if (c.disabled) return;
@@ -5225,7 +5227,7 @@ async function openDupFiles() {
     expandAllDupKids();
   });
   if (noneBtn) noneBtn.addEventListener("click", () => {
-    document.querySelectorAll("#modal .dupChk").forEach(c => {
+    document.querySelectorAll("#analysisStage .dupChk").forEach(c => {
       c.checked = false;
       setDupPath(c.dataset.p, false);
     });
@@ -5233,7 +5235,7 @@ async function openDupFiles() {
     syncPicked();
   });
   if (presetEl) presetEl.addEventListener("change", applyPreset);
-  document.querySelectorAll("#modal .xdirAck").forEach(a0 =>
+  document.querySelectorAll("#analysisStage .xdirAck").forEach(a0 =>
     a0.addEventListener("change", () => {
       const w0 = a0.closest(".vrow-wrap");
       w0.querySelectorAll(".dupChk").forEach(c0 => {
@@ -5246,7 +5248,7 @@ async function openDupFiles() {
       syncPicked();
     }));
   // 组勾选 = 本组全部副本（联动全局 selPaths）
-  document.querySelectorAll("#modal .dupGChk").forEach(g0 =>
+  document.querySelectorAll("#analysisStage .dupGChk").forEach(g0 =>
     g0.addEventListener("change", () => {
       const w0 = g0.closest(".vrow-wrap");
       w0.querySelectorAll(".dupChk").forEach(c0 => {
@@ -5257,14 +5259,14 @@ async function openDupFiles() {
       updateFooter();
       syncPicked();
     }));
-  document.querySelectorAll("#modal .dupChk").forEach(c =>
+  document.querySelectorAll("#analysisStage .dupChk").forEach(c =>
     c.addEventListener("change", () => {
       setDupPath(c.dataset.p, c.checked);
       updateFooter();
       syncPicked();
     }));
   syncPicked();
-  [...document.querySelectorAll("#modal .rcpt")].forEach(a =>
+  [...document.querySelectorAll("#analysisStage .rcpt")].forEach(a =>
     a.addEventListener("click", () => {
       apiJSON(`${API}/__oc__/reveal`, {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -5296,18 +5298,21 @@ function openAnalysis(tool) {
       // 微任务期布局未定，scrollIntoView 会被后续布局冲掉——双 rAF
       // 等两帧布局稳定后再归位到面板顶部。
       requestAnimationFrame(() => {
-        $("modal").scrollIntoView({ block: "start" });
+        $("analysisStage").scrollIntoView({ block: "start" });
         requestAnimationFrame(() =>
-          $("modal").scrollIntoView({ block: "start" }));
+          $("analysisStage").scrollIntoView({ block: "start" }));
       });
-    }).observe($("modal"), { childList: true, subtree: false });
+    }).observe($("analysisStage"), { childList: true, subtree: false });
   }
-  const host = $("anHost"), tabsEl = $("anTabs");
-  if ($("modal").parentElement !== host) host.appendChild($("modal"));
+  const tabsEl = $("anTabs");
+  if (tool !== "jm") JM_BATCH = null;
   tabsEl.innerHTML = AN_TOOLS.map(([k, lab]) =>
-    `<span class="seg${k === tool ? " on" : ""}" data-an="${k}">${esc(lab())}</span>`).join("");
+    `<button type="button" class="seg${k === tool ? " on" : ""}" data-an="${k}" aria-pressed="${k === tool}" ${k === tool ? 'id="anCurrent"' : ""}>${esc(lab())}</button>`).join("");
   tabsEl.querySelectorAll("[data-an]").forEach(x =>
-    x.addEventListener("click", () => openAnalysis(x.dataset.an)));
+    x.addEventListener("click", () => {
+      openAnalysis(x.dataset.an);
+      $("anCurrent")?.focus({ preventScroll: true });
+    }));
   const t0 = AN_TOOLS.find(x => x[0] === tool);
   if (t0) t0[2]();
 }
@@ -5315,21 +5320,20 @@ function openAnalysis(tool) {
 /* Windows 官方组件安全瘦身：调用 DISM / powercfg / 传递优化官方命令 */
 async function openSysSlim() {
   const anSeq = ++_anSeq;
-  $("modal").innerHTML = `<h2>${esc(t("slim.title", "Windows 官方组件安全瘦身"))}</h2>
+  $("analysisStage").innerHTML = `<h2>${esc(t("slim.title", "Windows 官方组件安全瘦身"))}</h2>
     <div class="mbody"><div class="empty"><span class="spin"></span>${esc(t("slim.loading", "正在检测系统组件状态…"))}</div></div>`;
-  $("mask").classList.add("on");
   let st;
   try {
     st = await apiJSON(`${API}/__oc__/sys-slim`);
   } catch (e) { st = { error: String(e) }; }
   if (anSeq !== _anSeq) return;
   if (st.error || !st.supported) {
-    $("modal").innerHTML = `<h2>${esc(t("slim.title", "Windows 官方组件安全瘦身"))}</h2>
+    $("analysisStage").innerHTML = `<h2>${esc(t("slim.title", "Windows 官方组件安全瘦身"))}</h2>
       <div class="mbody"><div class="empty">${esc(st.error || t("slim.unsupported", "当前环境不支持此功能"))}</div></div>`;
     return;
   }
   const adm = !!st.is_admin;
-  $("modal").innerHTML = `<h2>${esc(t("slim.title", "Windows 官方组件安全瘦身"))}</h2>
+  $("analysisStage").innerHTML = `<h2>${esc(t("slim.title", "Windows 官方组件安全瘦身"))}</h2>
     <div class="mbody">
       <div style="color:var(--dim);font-size:12.5px;margin-bottom:12px;line-height:1.6">
         ${esc(t("slim.intro", "以下操作均调用 Windows 官方内置维护命令执行，绝不直接强删系统保护文件；执行前需具备管理员权限。"))}
@@ -5358,7 +5362,7 @@ async function openSysSlim() {
       </div>
       <div id="slimMsg" style="margin-top:10px;font-size:12px;color:var(--dim2);line-height:1.6"></div>
     </div>`;
-  const slimBtns = [...$("modal").querySelectorAll("[data-slim]")];
+  const slimBtns = [...$("analysisStage").querySelectorAll("[data-slim]")];
   slimBtns.forEach(b => b.addEventListener("click", async () => {
     const act = b.dataset.slim;
     const msg = $("slimMsg");
@@ -5394,10 +5398,9 @@ async function openSysSlim() {
    做目录/注册表精准清理。扫描只读不删。 */
 async function openBloatware(fresh = false) {
   const anSeq = ++_anSeq;
-  $("modal").innerHTML = `<h2>${t("bw.title", "毒瘤软件清除")}</h2>
+  $("analysisStage").innerHTML = `<h2>${t("bw.title", "毒瘤软件清除")}</h2>
     <div class="mbody"><div class="empty"><span class="spin"></span>
       ${t("bw.loading", "正在对照签名库扫描（注册表卸载项 + 已知目录）…")}</div></div>`;
-  $("mask").classList.add("on");
   let r;
   try {
     r = await apiJSON(`${API}/__oc__/bloatware/scan`, {
@@ -5406,16 +5409,16 @@ async function openBloatware(fresh = false) {
   } catch (e) { r = { error: String(e) }; }
   if (_anSeq !== anSeq) return;  // 用户已切走：旧结果作废，不覆盖新页签
   if (!r || r.error) {
-    $("modal").innerHTML = `<h2>${t("bw.title", "毒瘤软件清除")}</h2>
+    $("analysisStage").innerHTML = `<h2>${t("bw.title", "毒瘤软件清除")}</h2>
       <div class="mbody"><div class="empty">${esc((r && r.error) || t("up.fail", "检查失败"))}</div>
       <div style="text-align:right;padding-top:10px">
         <button class="tiny" id="bwClose">${t("cc.close", "关闭")}</button></div></div>`;
-    $("bwClose").addEventListener("click", closeModal);
+    $("bwClose").addEventListener("click", showFullView);
     return;
   }
   const found = r.found || [];
   const hit = found.filter(a => a.uninstall || a.quiet || (a.residue_dirs || []).length);
-  $("modal").innerHTML = `<h2>${t("bw.title", "毒瘤软件清除")}
+  $("analysisStage").innerHTML = `<h2>${t("bw.title", "毒瘤软件清除")}
       <span class="hint">${t("bw.n", "发现 {n} 项").replace("{n}", hit.length)}</span></h2>
     <div class="mbody">${hit.length ? hit.map((a, i) => `
       <div class="logrow">
@@ -5432,9 +5435,9 @@ async function openBloatware(fresh = false) {
     <div style="text-align:right;padding-top:10px">
       <button class="tiny" id="bwRescan">${t("bw.rescan", "重新扫描")}</button>
       <button class="tiny" id="bwClose">${t("cc.close", "关闭")}</button></div></div>`;
-  $("bwClose").addEventListener("click", closeModal);
+  $("bwClose").addEventListener("click", showFullView);
   $("bwRescan").addEventListener("click", () => openBloatware(true));
-  [...document.querySelectorAll("#modal .bw-un")].forEach(b =>
+  [...document.querySelectorAll("#analysisStage .bw-un")].forEach(b =>
     b.addEventListener("click", () => {
       const a = hit[+b.dataset.i];
       if (!a.reg_key) { toast(t("bw.noReg", "这项没有注册表卸载入口，请手动卸载")); return; }
@@ -5447,7 +5450,7 @@ async function openBloatware(fresh = false) {
                       : (rr.error || t("up.fail", "检查失败"))))
         .catch(e => toast(e && e.message || String(e)));
     }));
-  [...document.querySelectorAll("#modal .bw-sw")].forEach(b =>
+  [...document.querySelectorAll("#analysisStage .bw-sw")].forEach(b =>
     b.addEventListener("click", async () => {
       const a = hit[+b.dataset.i];
       b.disabled = true; b.textContent = t("bw.sweeping", "清扫中…");
@@ -5467,18 +5470,18 @@ async function openBloatware(fresh = false) {
 }
 
 /* C 盘无损搬家 v2：整目录迁移到目标盘并原位建 Junction；
-   目标已存在可「合并 + 冲突重命名」——用于误下载到 C 盘的绿色软件搬家。 */
+   每个目标使用新目录，避免混合不同来源的数据。 */
 let JM_BATCH = null;   // 勾选搬家：待迁移目录清单（占用排行勾选后进入）
 async function openJunctionMove() {
-  ++_anSeq;  // 切入迁移页签时作废其它分析工具的在途异步结果
+  const anSeq = ++_anSeq;  // 切入迁移页签时作废其它分析工具的在途异步结果
   const others = (STATE.drives || []).filter(d => !d.is_system)
     .map(d => d.letter);
   if (JM_BATCH && JM_BATCH.length) {
     // 批量模式：勾选的多个目录整体迁到目标根目录下（同名子目录）
-    $("modal").innerHTML = `<h2>${t("jm.batchTitle", "批量搬家（{n} 个目录）")
+    $("analysisStage").innerHTML = `<h2>${t("jm.batchTitle", "批量搬家（{n} 个目录）")
         .replace("{n}", JM_BATCH.length)}</h2>
       <div class="mbody">
-        <div class="d">${t("jm.batchIntro", "以下勾选目录将整体迁移到目标盘（Junction 透明映射，逐个校验，硬性失败即停）：")}</div>
+        <div class="d">${t("jm.batchIntro", "以下勾选目录将整体迁移到目标盘（Junction 透明映射，逐个校验，失败或切换工具后停止后续目录）：")}</div>
         <div class="d">${(() => {
           const maxS = Math.max(1, ...JM_BATCH.map(x0 => x0.s || 0));
           return JM_BATCH.map(x0 => {
@@ -5497,38 +5500,45 @@ async function openJunctionMove() {
         <div style="text-align:right;padding-top:10px">
           <button class="go" id="jmGo">${t("jm.go", "开始批量搬家")}</button>
           <button class="tiny" id="jmClose">${t("cc.close", "关闭")}</button></div></div>`;
-    $("jmClose").addEventListener("click", () => { JM_BATCH = null; closeModal(); });
+    $("jmClose").onclick = showFullView;
     $("jmGo").addEventListener("click", async () => {
       const drv = $("jmDrive") && $("jmDrive").value;
       if (!drv) { toast(t("jm.noDrive", "未发现其他本地盘")); return; }
       const btn = $("jmGo");
       btn.disabled = true;
       const results = [];
-      for (const src of JM_BATCH.map(x0 => x0.p)) {
-        btn.textContent = t("jm.batching", "搬家中：{src}")
-          .replace("{src}", src.split("\\").pop() || src);
+      const paths = JM_BATCH.map(item => item.p);
+      const stop = $("jmClose");
+      stop.textContent = t("jm.stop", "完成当前目录后停止");
+      let stopping = false;
+      stop.onclick = () => { stopping = true; stop.disabled = true; };
+      $("jmDrive").disabled = $("jmSub").disabled = true;
         const sub = (($("jmSub") || {}).value || "").trim()
           .replace(/^\\+|\\+$/g, "");
+      for (const src of paths) {
+        if (stopping || _anSeq !== anSeq) break;
+        btn.textContent = (results.length + 1) + "/" + paths.length + " · "
+          + t("jm.batching", "搬家中：{src}").replace("{src}", src.split("\\").pop() || src);
         const dst = drv + "\\" + (sub ? sub + "\\" : "") +
           (src.split(":").pop() || "").replace(/^\\/, "");
         const r0 = await apiJSON(`${API}/__oc__/junction-move`, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ src, dst }) });
+          body: JSON.stringify({ src, dst }) }).catch(e => ({ error: String(e) }));
         results.push({ src, ok: !r0.error, err: r0.error || r0.note || "",
                        files: r0.files || 0 });
-        if (r0.error && /占用|护栏|拒绝/.test(r0.error)) break;
+        if (r0.error) break;
       }
-      JM_BATCH = null;
+      if (_anSeq === anSeq) JM_BATCH = null;
       const okN = results.filter(r0 => r0.ok).length;
-      toast(t("jm.batchDone", "批量搬家完成：{ok}/{total} 个目录成功")
-        .replace("{ok}", okN).replace("{total}", results.length)
+      toast(t("jm.batchDone", "迁移成功 {ok}/{total}，未执行 {left}")
+        .replace("{ok}", okN).replace("{total}", paths.length).replace("{left}", paths.length - results.length)
         + (results.some(r0 => r0.err) ? " · " + results.filter(r0 => r0.err)
             .map(r0 => r0.src + "：" + r0.err).join("；") : ""));
-      openJunctionMove();
+      if (_anSeq === anSeq) openJunctionMove();
     });
     return;
   }
-  $("modal").innerHTML = `<h2>${t("jm.title", "磁盘迁移")}</h2>
+  $("analysisStage").innerHTML = `<h2>${t("jm.title", "磁盘迁移")}</h2>
     <div class="mbody">
       <div class="d">${t("jm.intro", "把占空间又不能删的目录整体迁移到其他盘，原位置建立 NTFS Junction 透明映射，程序无感知；全程可校验、可一键迁回。")}</div>
       <div class="d"><label>${t("jm.src", "源目录：")}</label>
@@ -5547,13 +5557,11 @@ async function openJunctionMove() {
       <div style="text-align:right;padding-top:10px">
         <button class="go" id="jmGo">${t("jm.go", "开始搬家")}</button>
         <button class="tiny" id="jmClose">${t("cc.close", "关闭")}</button></div></div><div id="jmRecs"></div>`;
-  const anSeq = ++_anSeq;
-  $("mask").classList.add("on");
   $("jmMode").addEventListener("change", () => {
     $("jmSameRow").style.display = $("jmMode").value === "same" ? "" : "none";
     $("jmCustomRow").style.display = $("jmMode").value === "custom" ? "" : "none";
   });
-  $("jmClose").addEventListener("click", closeModal);
+  $("jmClose").addEventListener("click", showFullView);
   $("jmSrc").addEventListener("input", () => {
     const sDrv = ($("jmSrc").value.trim().match(/^([A-Za-z]):/) || [])[1];
     if (!sDrv) return;
@@ -5672,7 +5680,7 @@ async function openSnapDiff(selDrive) {
   const cur = String(selDrive || drive || "C");
   const drvSel = cur.replace(/:$/, "").toUpperCase();
   const drv0 = drvSel[0] || "C";
-  $("modal").innerHTML = `<h2>${t("sd.title", "磁盘快照")}</h2>
+  $("analysisStage").innerHTML = `<h2>${t("sd.title", "磁盘快照")}</h2>
     <div class="mbody">
       <label>${t("sd.range", "对比间隔")} <select id="sdDays">
         ${[1, 7, 30].map(n => `<option value="${n}" ${n === 7 ? "selected" : ""}>${n} ${t("sd.days", "天")}</option>`).join("")}
@@ -5767,21 +5775,20 @@ async function openSnapDiff(selDrive) {
    cache 项可一键移入回收站；data 项给处理建议；core 项锁定警示。 */
 async function openAppClean(fresh = false) {
   const anSeq = ++_anSeq;
-  $("modal").innerHTML = `<h2>${t("ac.title", "应用专清")}</h2>
+  $("analysisStage").innerHTML = `<h2>${t("ac.title", "应用专清")}</h2>
     <div class="mbody"><div class="empty"><span class="spin"></span>
       ${t("ac.loading", "正在测量各应用的数据目录…")}</div></div>`;
-  $("mask").classList.add("on");
   const r = await apiJSON(`${API}/__oc__/appclean/scan`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ drive, fresh: !!fresh }) }).catch(e => ({ error: String(e) }));
   if (_anSeq !== anSeq) return;  // 用户已切走：旧结果作废，不覆盖新页签
   if (!r || r.error) {
-    $("modal").innerHTML = `<h2>${t("ac.title", "应用专清")}</h2>
+    $("analysisStage").innerHTML = `<h2>${t("ac.title", "应用专清")}</h2>
       <div class="mbody"><div class="empty">${esc((r && r.error) || t("up.fail", "检查失败"))}</div>
       <div style="text-align:right;padding-top:10px">
         <button class="tiny" id="acRescan">${t("ac.rescan", "重新扫描")}</button>
         <button class="tiny" id="acClose">${t("cc.close", "关闭")}</button></div></div>`;
-    $("acClose").addEventListener("click", closeModal);
+    $("acClose").addEventListener("click", showFullView);
     $("acRescan").addEventListener("click", () => openAppClean(true));
     return;
   }
@@ -5791,7 +5798,7 @@ async function openAppClean(fresh = false) {
     : k === "core"
       ? `<span style="color:var(--danger-fg)">🔒 ${t("ac.core", "核心·勿动")}</span>`
       : `<span style="color:var(--warn-fg)">${t("ac.data", "数据·按需")}</span>`;
-  $("modal").innerHTML = `<h2>${t("ac.title", "应用专清")}
+  $("analysisStage").innerHTML = `<h2>${t("ac.title", "应用专清")}
       <span class="hint">${t("ac.n", "{n} 个应用").replace("{n}", apps.length)}</span></h2>
     <div class="mbody">${apps.length ? apps.map(a => `
       <div class="logrow">
@@ -5813,9 +5820,9 @@ async function openAppClean(fresh = false) {
     <div style="text-align:right;padding-top:10px">
       <button class="tiny" id="acRescan">${t("ac.rescan", "重新扫描")}</button>
       <button class="tiny" id="acClose">${t("cc.close", "关闭")}</button></div></div>`;
-  $("acClose").addEventListener("click", closeModal);
+  $("acClose").addEventListener("click", showFullView);
   $("acRescan").addEventListener("click", () => openAppClean(true));
-  [...document.querySelectorAll("#modal .ac-go")].forEach(b =>
+  [...document.querySelectorAll("#analysisStage .ac-go")].forEach(b =>
     b.addEventListener("click", async () => {
       b.disabled = true; b.textContent = t("ac.working", "清理中…");
       const rr = await apiJSON(`${API}/__oc__/appclean/clean`, {
@@ -5835,10 +5842,9 @@ async function openAppClean(fresh = false) {
    只读不动文件 —— 删/转移由用户自己决定。 */
 async function openDownloadsAdvice() {
   const anSeq = ++_anSeq;
-  $("modal").innerHTML = `<h2>${t("dl.title", "下载目录整理建议")}</h2>
+  $("analysisStage").innerHTML = `<h2>${t("dl.title", "下载目录整理建议")}</h2>
     <div class="mbody"><div class="empty"><span class="spin"></span>
       ${t("dl.loading", "正在归类下载目录…")}</div></div>`;
-  $("mask").classList.add("on");
   let r;
   try {
     r = await apiJSON(`${API}/__oc__/downloads-advice`);
@@ -5847,14 +5853,14 @@ async function openDownloadsAdvice() {
   }
   if (_anSeq !== anSeq) return;  // 用户已切走：旧结果作废，不覆盖新页签
   if (!r || r.error) {
-    $("modal").innerHTML = `<h2>${t("dl.title", "下载目录整理建议")}</h2>
+    $("analysisStage").innerHTML = `<h2>${t("dl.title", "下载目录整理建议")}</h2>
       <div class="mbody"><div class="empty">${esc((r && r.error) || t("up.fail", "检查失败"))}</div>
       <div style="text-align:right;padding-top:10px">
         <button class="tiny" id="dlClose">${t("cc.close", "关闭")}</button></div></div>`;
-    $("dlClose").addEventListener("click", closeModal);
+    $("dlClose").addEventListener("click", showFullView);
     return;
   }
-  $("modal").innerHTML = `<h2>${t("dl.title", "下载目录整理建议")}
+  $("analysisStage").innerHTML = `<h2>${t("dl.title", "下载目录整理建议")}
       <span class="hint">${t("dl.n", "{n} 个文件 · 共 {v}")
         .replace("{n}", r.total_files).replace("{v}", esc(r.total_size_h || "0 B"))}</span></h2>
     <div class="mbody">
@@ -5882,8 +5888,8 @@ async function openDownloadsAdvice() {
       <button class="tiny" id="dlArc">${t("dl.archive", "一键按类型归档")}</button>
       <button class="tiny" id="dlUndo">${t("dl.undo", "撤销上次归档")}</button>
       <button class="tiny" id="dlClose">${t("cc.close", "关闭")}</button></div></div>`;
-  $("dlClose").addEventListener("click", closeModal);
-  [...document.querySelectorAll("#modal .dlReveal")].forEach(a0 =>
+  $("dlClose").addEventListener("click", showFullView);
+  [...document.querySelectorAll("#analysisStage .dlReveal")].forEach(a0 =>
     a0.addEventListener("click", ev => {
       ev.preventDefault(); ev.stopPropagation();
       apiJSON(`${API}/__oc__/reveal`, {
@@ -5893,7 +5899,7 @@ async function openDownloadsAdvice() {
     }));
   const dlGo = $("dlGo");
   const syncBtns = () => {
-    const checked = [...document.querySelectorAll("#modal .dlChk:checked")];
+    const checked = [...document.querySelectorAll("#analysisStage .dlChk:checked")];
     const nAll = checked.length;
     const nFiles = checked.filter(x => x.dataset.dir !== "1").length;
     const b0 = $("dlArcSel");
@@ -5903,10 +5909,10 @@ async function openDownloadsAdvice() {
     }
     if (dlGo) dlGo.style.display = nFiles ? "" : "none";
   };
-  document.querySelectorAll("#modal .dlCatChk").forEach(c0 =>
+  document.querySelectorAll("#analysisStage .dlCatChk").forEach(c0 =>
     c0.addEventListener("change", () => {
       const cat = c0.dataset.cat;
-      document.querySelectorAll("#modal .dlChk").forEach(k => {
+      document.querySelectorAll("#analysisStage .dlChk").forEach(k => {
         const row0 = k.closest(".logrow");
         if (row0 && row0.querySelector(".dlCatChk") &&
             row0.querySelector(".dlCatChk").dataset.cat === cat)
@@ -5914,10 +5920,10 @@ async function openDownloadsAdvice() {
       });
       syncBtns();
     }));
-  document.querySelectorAll("#modal .dlChk").forEach(k =>
+  document.querySelectorAll("#analysisStage .dlChk").forEach(k =>
     k.addEventListener("change", syncBtns));
   $("dlArcSel").addEventListener("click", async () => {
-    const picked = [...document.querySelectorAll("#modal .dlChk:checked")]
+    const picked = [...document.querySelectorAll("#analysisStage .dlChk:checked")]
       .map(x => x.dataset.p);
     if (!picked.length) { toast(t("dl.noneSel", "请先勾选要归档的文件")); return; }
     const b0 = $("dlArcSel");
@@ -5958,7 +5964,7 @@ async function openDownloadsAdvice() {
     if (_anSeq === anSeq) openDownloadsAdvice();
   });
   if (dlGo) dlGo.addEventListener("click", async () => {
-    const picked = [...document.querySelectorAll("#modal .dlChk:checked")]
+    const picked = [...document.querySelectorAll("#analysisStage .dlChk:checked")]
       .filter(x => x.dataset.dir !== "1").map(x => x.dataset.p);
     if (!picked.length) { toast(t("dl.none", "请先勾选要清理的文件")); return; }
     if (!(await uiConfirm(t("dl.confirm", "把选中的 {n} 个文件移入回收站？（可随时还原）")

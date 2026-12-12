@@ -49,7 +49,7 @@ CONFIG_DIR = DATA_DIR / "config"
 WEB_DIR = BASE_DIR / "web"
 RUNTIME_DIR = DATA_DIR / "data"
 
-APP_VERSION = "2.19"
+APP_VERSION = "2.20"
 APP_UA = f"O-Cleaner/{APP_VERSION}"
 
 IS_WINDOWS = os.name == "nt"

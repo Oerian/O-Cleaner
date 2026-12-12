@@ -466,7 +466,7 @@
   /* 流畅度（2026-11-14）：排行/弹窗长列表离屏行跳过渲染与绘制——
      content-visibility 让百行级清单的初次渲染与滚动绘制只处理可见区。 */
   .vrow-wrap{content-visibility:auto;contain-intrinsic-size:auto 92px}
-  #modal .logrow{content-visibility:auto;contain-intrinsic-size:auto 52px}
+  #modal .logrow,#analysisStage .logrow{content-visibility:auto;contain-intrinsic-size:auto 52px}
   .vrow{cursor:pointer;border-radius:8px;padding:6px 8px;transition:.13s;
         border:1px solid transparent}
   /* 行密度两档（#39）：紧凑档压缩行距与说明行，一屏多看约一倍行数。
@@ -593,7 +593,7 @@
   .pbox.good .pv{color:var(--ok-fg)}
   .pbox.bad{border-color:var(--warn-bd);background:var(--warn-bg)}
   /* 分析中心（四轮后新增）：专项工具统一挂在第三个视图的页签下，
-     #modal 运行时重挂进 anHost —— 面板化呈现，状态随视图保留 */
+     工具面板独立于详情弹窗 */
   /* 磁盘卡三页签（趋势/清理记录/类型分布）展开后统一对齐基线 */
   #dwBody{width:100%;min-height:126px;max-width:100%;overflow:hidden}
   .sdchart{display:flex;align-items:flex-end;gap:6px;height:122px;width:100%;max-width:100%;box-sizing:border-box;
@@ -628,12 +628,13 @@
   .antabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px;
     position:sticky;top:0;z-index:5;background:var(--panel);
     padding:10px 0;border-bottom:1px solid var(--line2)}
-  body[data-view="analysis"] .mask{display:none !important}
-  body[data-view="analysis"] #modal{
+  .antabs button.seg{font:inherit;font-size:13px}
+  .antabs button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  #analysisStage{
     position:static;display:block !important;width:100%;max-width:none;
     margin:0;box-shadow:none;border:1px solid var(--line);border-radius:10px;
     max-height:none;overflow:visible;inset:auto;transform:none}
-  body[data-view="analysis"] #modal .mbody{max-height:none}
+  #analysisStage .mbody{max-height:none}
   /* 四轮报告 3.1：工具栏三组分隔线（扫描控制｜专项分析｜视图勾选） */
   .tb-sep{width:1px;height:18px;background:var(--line2);margin:0 4px;flex:none}
   /* 四轮报告 3.2：行内低频按钮渐进披露——悬停/键盘导航时显现 */
