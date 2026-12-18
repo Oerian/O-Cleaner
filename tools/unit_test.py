@@ -55,6 +55,32 @@ def audit_regressions():
             check("快照：父子目录不会重复累计",
                   not any(r["path"].endswith("sub") for r in report["diff"]))
 
+            for day, free, size in [(1, 400, 90), (2, 350, 140)]:
+                app._atomic_write(root / f"R-2026-01-0{day}.json", {
+                    "volume": {"free": free, "total": 1000},
+                    "files": [{"path": "R:/A" if day == 1 else "r:/a", "size": size},
+                              {"path": "R:/B", "size": 80 - day}]})
+            diff = a.snapshot_diff("R")
+            check("快照：整盘可用空间按最新减基线", diff["free_delta"] == -50)
+            check("快照：同路径大小写归一，文件增减按绝对值排序",
+                  [x["delta"] for x in diff["file_changes"]] == [50, -1]
+                  and not diff["new_files"])
+            app._atomic_write(root / "R-2026-01-01.json", {"dirs": []})
+            check("快照：旧版容量缺失不推算", a.snapshot_diff("R")["free_delta"] is None)
+
+            today = a.datetime.now().date().isoformat()
+            a._history_db("T", today, {"dirs": [], "test": 1})
+            a._history_db("T", today, {"dirs": [], "test": 2})
+            cached = a._history_db("T")
+            check("SQLite：每日每盘仅保留最新记录",
+                  len(cached) == 1 and next(iter(cached.values()))["test"] == 2)
+            check("历史记录：同一目录保留两次样本", len(report["series"][r"C:\Z"]) == 2)
+            insights = a._file_insights({"d:/new/x": {"path": "D:/new/x", "size": 5}},
+                                        {"d:/old/x": {"path": "D:/old/x", "size": 5}},
+                                        [{"path": "D:/SteamApps/common/game/a", "delta": 7}])
+            check("路径变化仅标为疑似移动", len(insights["possible_moves"]) == 1)
+            check("Steam 路径归因", insights["apps"] == [{"name": "Steam", "delta": 7}])
+
         with patch.object(app, "ARCHIVE_LOG_PATH", root / "archive.json"):
             old, new = root / "old", root / "new"
             app._atomic_write(app.ARCHIVE_LOG_PATH, [{"moves": [

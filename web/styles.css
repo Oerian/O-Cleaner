@@ -837,3 +837,16 @@
           border-radius:8px;background:var(--bg);color:var(--fg);font-size:13.5px;outline:none}
   .dlginp:focus{border-color:var(--accent)}
   details summary{outline:none}
+
+  .sdDrives{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+  .sdChanges{margin:16px 0;border:1px solid var(--line);border-radius:10px}
+  .sdChanges summary{cursor:pointer;padding:12px;font-weight:600}
+  .sdChanges>div{display:flex;gap:12px;align-items:center;padding:9px 12px;border-top:1px solid var(--line)}
+  .sdChanges span{flex:1;overflow-wrap:anywhere}
+  .sdChanges small{display:block;color:var(--dim);margin-top:4px}
+  .sdChanges b{font-variant-numeric:tabular-nums;white-space:nowrap}
+
+  #sdSeries{max-height:200px;overflow:auto;padding:8px 12px}
+  #sdSeries>div{display:grid;align-items:center;grid-template-columns:90px 1fr 90px;gap:8px;padding:4px 0;font-size:12px}
+  #sdSeries i{height:7px;border-radius:4px;background:var(--accent)}
+  #sdSeries b{text-align:right}

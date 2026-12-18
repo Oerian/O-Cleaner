@@ -2488,6 +2488,7 @@ async function doClean() {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ids: [...selected],
                                paths: dirSel,
+                               estimate: fileOnlySel.length ? null : selTotal(),
                                only_paths: only,
                                allow_non_cleanable: !!hasNonCleanSel,
                                allow_user_data: dirSel.length > 0 || !!hasNonCleanSel,
@@ -2590,7 +2591,11 @@ function showCleanResult(e, stats, t0, title) {
     <div class="mbody">
       <div class="rescard">
         <div class="resnum">${esc(e.freed_h)}</div>
-        <div class="ressub">${t("cr.freed","本次释放")}</div>
+        <div class="ressub">${Number.isFinite(e.disk_delta) ? t("cr.logical","清理项统计量") : t("cr.freed","本次释放")}</div>
+        ${Number.isFinite(e.disk_delta) ? `<div class="d">
+          ${Number.isFinite(e.estimate) ? t("cr.estimate","预计处理") + " " + fmt(e.estimate) + " · " : ""}
+          ${esc(e.drive)}: ${t("sd.freeChange","整盘可用空间变化")} ${e.disk_delta < 0 ? "−" : "+"}${fmt(Math.abs(e.disk_delta))}
+          <div class="hint">${t("cr.net","仅测量常规清理期间的净变化，受回收站和其他程序写入影响。")}</div></div>` : ""}
         <div class="resgrid">
           <div><b>${e.results.length}</b><span>${t("part.items","项")}</span></div>
           <div><b>${secs}</b><span>${t("cr.secsShort","秒")}</span></div>
@@ -5676,14 +5681,15 @@ async function openFsSearch(q) {
 /* 磁盘快照（v2.12 Snapshot Diff）：对比两次扫描快照，按增量降序揪出回涨元凶 */
 async function openSnapDiff(selDrive) {
   const anSeq = ++_anSeq;
-  const drives = (STATE.drives || []).map(d0 => d0.letter);
+  const drives = STATE.drives || [];
   const cur = String(selDrive || drive || "C");
   const drvSel = cur.replace(/:$/, "").toUpperCase();
   const drv0 = drvSel[0] || "C";
   $("analysisStage").innerHTML = `<h2>${t("sd.title", "磁盘快照")}</h2>
     <div class="mbody">
+      <div class="sdDrives">${drives.map(d => `<button type="button" class="seg${d.letter === drv0 ? " on" : ""}" data-sd-drive="${esc(d.letter)}" aria-pressed="${d.letter === drv0}">${esc(d.letter)}: · ${t("drv.free", "可用 {v}").replace("{v}", esc(d.free_h))}</button>`).join("")}</div>
       <label>${t("sd.range", "对比间隔")} <select id="sdDays">
-        ${[1, 7, 30].map(n => `<option value="${n}" ${n === 7 ? "selected" : ""}>${n} ${t("sd.days", "天")}</option>`).join("")}
+        ${[1, 7, 30, 90].map(n => `<option value="${n}" ${n === 7 ? "selected" : ""}>${n} ${t("sd.days", "天")}</option>`).join("")}
       </select></label>
       <div id="sdBody"><div class="empty"><span class="spin"></span>
         ${t("sd.loading", "正在对比扫描快照…")}</div></div>
@@ -5691,13 +5697,17 @@ async function openSnapDiff(selDrive) {
   let sdRequest = 0;
   const load0 = async () => {
     const request = ++sdRequest;
+    const selected = document.querySelector("#analysisStage [data-sd-drive].on")?.dataset.sdDrive || drv0;
+    $("sdBody").textContent = t("sd.loading", "正在对比扫描快照…");
     const r = await apiJSON(`${API}/__oc__/snapshot/diff`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ drive: drv0, days: Number($("sdDays").value) }) }).catch(e0 => ({ error: String(e0) }));
+      body: JSON.stringify({ drive: selected, days: Number($("sdDays").value) }) }).catch(e0 => ({ error: String(e0) }));
     if (_anSeq !== anSeq || request !== sdRequest) return;
     const box = $("sdBody");
     if (!box) return;
     if (!r || r.error) { box.innerHTML = `<div class="empty">${esc((r && r.error) || t("up.fail", "检查失败"))}</div>`; return; }
+    const signed = n => (n > 0 ? "+" : n < 0 ? "−" : "") + fmt(Math.abs(n));
+    const changes = r.file_changes || [];
     const d0 = r.diff || [];
     const nf = r.new_files || [];
     const spine = d0.slice(0, 14);
@@ -5717,7 +5727,22 @@ async function openSnapDiff(selDrive) {
       <div class="t"><b>${esc(r.past_date)} → ${esc(r.latest_date)}</b></div>
       <div class="d">${t("sd.compared", "可比目录变化")}　+${fmt(r.growth_bytes)}　−${fmt(r.shrink_bytes)}</div>
       <div class="d hint">${t("sd.unknown", "单侧缺失的目录未计入，结果仅覆盖已采样目录。缺失数")} ${r.unmatched_dirs}</div>
+      <div class="d">${t("sd.freeChange", "整盘可用空间变化")} · <b>${Number.isFinite(r.free_delta) ? signed(r.free_delta) : t("sd.missing", "缺少可比容量记录")}</b></div>
       ${spineChart}
+      ${Object.keys(r.series || {}).length ? `<details class="sdChanges" open>
+        <summary>${t("sd.history","重点目录 · 近 90 天已采样记录")}</summary>
+        <select id="sdTrack" style="width:100%">${Object.keys(r.series).map(path => `<option value="${esc(path)}">${esc(path)}</option>`).join("")}</select>
+        <section id="sdSeries"></section></details>` : ""}
+      ${(r.apps || []).length ? `<details class="sdChanges" open><summary>${t("sd.apps","按路径推断的软件变化 · 仅统计两次均在榜的文件")}</summary>
+        ${r.apps.map(x => `<div><span>${esc(x.name)}</span><b>${signed(x.delta)}</b></div>`).join("")}</details>` : ""}
+      ${(r.possible_moves || []).length ? `<details class="sdChanges"><summary>${t("sd.moves","疑似移动 · 仅按同名同大小匹配")}</summary>
+        ${r.possible_moves.map(x => `<div><span>${esc(x.old)} → ${esc(x.path)}</span><b>${fmt(x.size)}</b></div>`).join("")}</details>` : ""}
+      ${(r.left_list || []).length ? `<details class="sdChanges"><summary>${t("sd.left","离榜大文件 · 可能缩小、移动或删除")}</summary>
+        ${r.left_list.map(x => `<div><span>${esc(x.path)}</span><b>${fmt(x.size)}</b></div>`).join("")}</details>` : ""}
+      ${changes.length ? `<details class="sdChanges" open>
+        <summary>${t("sd.changes", "两次均在榜的大文件变化")} · ${changes.length}/${r.file_change_count}</summary>
+        ${changes.map(x => `<div><span>${esc(x.path)}<small>${fmt(x.then)} → ${fmt(x.now)}</small></span><b>${signed(x.delta)}</b></div>`).join("")}
+      </details>` : ""}
       <div class="t" style="margin-top:14px"><b>${t("sd.nfTitle", "新入榜的大文件")}</b>
         ${nf.length ? `<span class="hint">${t("sd.nfN", "{n} 个 · 共 {v}")
           .replace("{n}", r.new_files_total).replace("{v}", esc(r.new_files_size))}</span>` : ""}</div>
@@ -5766,7 +5791,34 @@ async function openSnapDiff(selDrive) {
         : `<div class="empty">${r.files_available
             ? t("sd.nfNone", "没有新入榜的大文件")
             : t("sd.nfOld", "对比基线太老（当时还没有文件清单）——明天再对比即可看到新增文件")}</div>`}`;
+    const track = $("sdTrack");
+    if (track) {
+      const key = "oc-snapshot-track-" + selected;
+      try {
+        const saved = localStorage.getItem(key);
+        if (saved && Array.isArray(r.series[saved])) track.value = saved;
+      } catch (_) {}
+      const draw = () => {
+        const rows = r.series[track.value] || [];
+        const peak = Math.max(1, ...rows.map(row => row[1]));
+        $("sdSeries").innerHTML = rows.slice().reverse().map(([date, size]) =>
+          `<div><time>${esc(date)}</time><i style="width:${100 * size / peak}%"></i><b>${fmt(size)}</b></div>`).join("");
+      };
+      track.onchange = () => {
+        try { localStorage.setItem(key, track.value); } catch (_) {}
+        draw();
+      };
+      draw();
+    }
   };
+  const buttons = $("analysisStage").querySelectorAll("[data-sd-drive]");
+  buttons.forEach(button => button.addEventListener("click", () => {
+    buttons.forEach(b => {
+      b.classList.toggle("on", b === button);
+      b.setAttribute("aria-pressed", String(b === button));
+    });
+    load0();
+  }));
   $("sdDays").addEventListener("change", load0);
   await load0();
 }

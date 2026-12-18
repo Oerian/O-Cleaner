@@ -790,6 +790,7 @@ class Handler(BaseHTTPRequestHandler):
                          "trigger": f"手动清理（{drive}:）",
                          "results": [], "freed": 0, "failed": 0,
                          "targets": len(selected)}
+                before_disk = _core.get_disk_info(drive)
                 for t in selected:
                     try:
                         r = _core.clean_target(t, only.get(t["id"]), drive, trash=trash,
@@ -801,9 +802,16 @@ class Handler(BaseHTTPRequestHandler):
                     entry["freed"] += r["freed"]
                     entry["failed"] += r["failed"]
                 entry["freed_h"] = _core.human(entry["freed"])
+                after_disk = _core.get_disk_info(drive)
+                estimate = body.get("estimate")
+                if type(estimate) is int and 0 <= estimate < 2 ** 63:
+                    entry["estimate"] = estimate
+                if ("free" in before_disk and "free" in after_disk
+                        and before_disk.get("total") == after_disk.get("total")):
+                    entry["disk_delta"] = after_disk["free"] - before_disk["free"]
                 _core.append_history(entry)
                 return self._json(_core.apply_lang_payload(
-                    {"entry": entry, "disk": _core.get_disk_info(drive),
+                    {"entry": entry, "disk": after_disk,
                      "stats": _core.history_stats(),
                      "skipped_paths": skipped_paths,
                      "merged": merged}, self._query().get("lang")))

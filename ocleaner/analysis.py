@@ -21,6 +21,9 @@ CONFIG_DIR / RUNTIME_DIR 的路径常量（--data-dir 重定向时随 core 变�
 """
 from __future__ import annotations  # S-01: 3.8/3.9 下 PEP 585/604 注解求值会崩
 import hashlib
+import json
+import fnmatch
+from contextlib import closing
 import stat
 import uuid
 import os
@@ -40,11 +43,79 @@ import ocleaner.core as _core
 #  目录快照与暴涨对比 / 跨层级实时搜索
 # ======================================================================
 
+def _history_db(letter, day=None, sample=None):
+    """按盘按日更新，同日覆盖。JSON 镜像可在 SQLite 不可用时独立工作。"""
+    path = _core.SNAPSHOTS_DIR / "history.sqlite3"
+    if day is None and not path.is_file():
+        return {}
+    try:
+        import sqlite3
+        with closing(sqlite3.connect(str(path), timeout=1)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS snapshots (drive TEXT, day TEXT, "
+                       "payload TEXT NOT NULL, PRIMARY KEY(drive,day))")
+            if day:
+                db.execute("INSERT OR REPLACE INTO snapshots VALUES (?,?,?)",
+                           (letter, day, json.dumps(sample, ensure_ascii=False)))
+                cutoff = (datetime.now() - timedelta(days=90)).date().isoformat()
+                db.execute("DELETE FROM snapshots WHERE day < ?", (cutoff,))
+                return {}
+            result = {}
+            for stamp, payload in db.execute(
+                    "SELECT day,payload FROM snapshots WHERE drive=? ORDER BY day DESC LIMIT 91",
+                    (letter,)):
+                try:
+                    data = json.loads(payload)
+                    if isinstance(data, dict) and ("dirs" in data or "files" in data) and isinstance(data.get("dirs", []), list) and isinstance(data.get("files", []), list):
+                        result[datetime.strptime(stamp, "%Y-%m-%d").date()] = data
+                except (ValueError, TypeError):
+                    continue
+            return result
+    except (ImportError, OSError):
+        return {}
+    except Exception:
+        traceback.print_exc()
+        return {}
+
+
+def _file_insights(cur, past, changes):
+    def missing(left, right):
+        rows = {}
+        for key in sorted(left.keys() - right.keys()):
+            row = left[key]
+            rows.setdefault((ntpath.basename(key), row["size"]), []).append(row)
+        return rows
+
+    entered, exited = missing(cur, past), missing(past, cur)
+    moves = []
+    for key in entered.keys() & exited.keys():
+        if len(entered[key]) == len(exited[key]) == 1:
+            moves.append({"old": exited[key][0]["path"], "path": entered[key][0]["path"],
+                          "size": key[1]})
+    moves.sort(key=lambda x: (-x["size"], x["path"]))
+    gone = sorted((item for group in exited.values() for item in group),
+                  key=lambda x: -x["size"])
+    rules = [(ntpath.normcase(os.path.expandvars(base)).rstrip("\\") + "\\*",
+              app.get("name") or app["id"])
+             for app in _load_appclean_apps() for base in app.get("bases", []) if base]
+    rules.sort(key=lambda pair: -len(pair[0]))
+    totals = {}
+    for row in changes:
+        path = ntpath.normcase(row["path"])
+        owner = next((name for pattern, name in rules if fnmatch.fnmatchcase(path, pattern)), "")
+        if not owner and "\\steamapps\\common\\" in path:
+            owner = "Steam"
+        if owner:
+            totals[owner] = totals.get(owner, 0) + row["delta"]
+    return {"possible_moves": moves[:20], "left_list": gone[:30],
+            "apps": sorted(({"name": name, "delta": delta} for name, delta in totals.items()),
+                           key=lambda x: -abs(x["delta"]))}
+
+
 def _save_scan_snapshot(letter: str) -> None:
     """全盘扫描落盘一份轻量目录快照（顶层+≥200MB 前 150 个目录，几 KB）。
 
     供「近期暴涨」对比（两次扫描间谁在偷偷吃空间）。每盘每天一份，
-    保留最近 30 天。同时持久化扩展名分布（top 30），让「类型分布」
+    保留最近 90 天。同时持久化扩展名分布（top 30），让「类型分布」
     页签在服务重启后仍有数据可看。
     """
     cached = _core._WIZ_DIRS.get(letter)
@@ -71,12 +142,17 @@ def _save_scan_snapshot(letter: str) -> None:
         # 确认「当时是否存在」（可能只是跌出基线清单），不算新增——否则
         # Steam 等目录会因其他文件消长而在清单间进出，把存量误判成新增
         # 。
+        try:
+            usage = shutil.disk_usage(letter + ":/")
+            volume = {"free": usage.free, "total": usage.total}
+        except OSError:
+            volume = {}
         files_cutoff = file_items[299]["size"] if len(file_items) >= 300 else 0
-        _core._atomic_write(_core.SNAPSHOTS_DIR / f"{letter}-{today}.json",
-                      {"drive": letter, "date": today,
-                       "dirs": [{"path": k, "size": v} for k, v in items],
-                       "files": file_items[:300],
-                       "files_cutoff": files_cutoff})
+        sample = {"drive": letter, "date": today,
+                  "dirs": [{"path": k, "size": v} for k, v in items],
+                  "files": file_items[:300], "volume": volume, "files_cutoff": files_cutoff}
+        _core._atomic_write(_core.SNAPSHOTS_DIR / f"{letter}-{today}.json", sample)
+        _history_db(letter, today, sample)
         try:
             # table["ext"] 的值是 [字节数, 个数] 列表（_ext_bump 维护）
             ext_items = []
@@ -94,7 +170,7 @@ def _save_scan_snapshot(letter: str) -> None:
         for f in _core.SNAPSHOTS_DIR.glob(f"{letter}-*.json"):
             try:
                 d = datetime.strptime(f.stem.split("-", 1)[1], "%Y-%m-%d")
-                if (datetime.now() - d).days > 30:
+                if (datetime.now() - d).days > 90:
                     f.unlink()
             except (ValueError, OSError):
                 pass
@@ -105,11 +181,13 @@ def _save_scan_snapshot(letter: str) -> None:
 def snapshot_diff(letter: str, days: int = 7) -> dict:
     """对比最新快照与 ~days 天前快照，按增量体积降序返回目录涨跌。"""
     letter = (letter or "C").rstrip(":").upper()
-    snaps = {}
+    snaps = _history_db(letter)
     for f in _core.SNAPSHOTS_DIR.glob(f"{letter}-*.json"):
         try:
             d = datetime.strptime(f.stem.split("-", 1)[1], "%Y-%m-%d")
-            snaps[d.date()] = _core._load_json(f, {})
+            data = _core._load_json(f, {})
+            if isinstance(data, dict) and ("dirs" in data or "files" in data) and isinstance(data.get("dirs", []), list) and isinstance(data.get("files", []), list):
+                snaps[d.date()] = data
         except (ValueError, OSError):
             continue
     if not snaps:
@@ -125,13 +203,29 @@ def snapshot_diff(letter: str, days: int = 7) -> dict:
     past = snaps[past_date]
     now_map = {d["path"]: d["size"] for d in latest.get("dirs", [])}
     then_map = {d["path"]: d["size"] for d in past.get("dirs", [])}
-    cur_files = {f0["path"]: f0["size"] for f0 in latest.get("files", [])}
-    past_files = {f0["path"]: f0["size"] for f0 in past.get("files", [])}
+    def file_index(snapshot):
+        return {ntpath.normcase(ntpath.normpath(f["path"])): f
+                for f in snapshot.get("files", [])}
+
+    cur_files, past_files = file_index(latest), file_index(past)
+    changes = []
+    for key, item in cur_files.items():
+        if key in past_files:
+            old_size = past_files[key]["size"]
+            delta = item["size"] - old_size
+            if delta:
+                changes.append({"path": item["path"], "then": old_size,
+                                "now": item["size"], "delta": delta})
+    changes.sort(key=lambda row: (-abs(row["delta"]), row["path"]))
+    current, previous = latest.get("volume") or {}, past.get("volume") or {}
+    free_delta = None
+    if (current.get("total") and current["total"] == previous.get("total")
+            and all(isinstance(v.get("free"), int) for v in (current, previous))):
+        free_delta = current["free"] - previous["free"]
     files_available = bool(latest.get("files")) and bool(past.get("files"))
     past_cutoff = past.get("files_cutoff") or 0
-    new_files = ([{"path": p0, "size": s0}
-                  for p0, s0 in cur_files.items()
-                  if p0 not in past_files and s0 > past_cutoff]
+    new_files = ([item for key, item in cur_files.items()
+                  if key not in past_files and item["size"] > past_cutoff]
                  if files_available else [])
     new_files.sort(key=lambda x: -x["size"])
     # 高频回涨（v2.15 方向二补完）：沿时间线统计每个目录「较上次增长」
@@ -174,10 +268,21 @@ def snapshot_diff(letter: str, days: int = 7) -> dict:
         return rows
 
     nf_show = new_files[:50]
+    watched = {ntpath.normcase(x["path"]): x["path"] for x in latest.get("dirs", [])}
+    series = {path: [] for path in watched.values()}
+    for stamp in reversed(dates[:91]):
+        for item in snaps[stamp].get("dirs", []):
+            path = watched.get(ntpath.normcase(item["path"]))
+            if path:
+                series[path].append([str(stamp), item["size"]])
     return {"ok": True, "latest_date": str(dates[0]),
+            "series": {k: v for k, v in series.items() if len(v) >= 2},
+            **(_file_insights(cur_files, past_files, changes) if files_available else {}),
             "past_date": str(past_date), "unmatched_dirs": unknown,
             "growth_bytes": sum(r["delta"] for r in diff if r["delta"] > 0),
             "shrink_bytes": sum(-r["delta"] for r in diff if r["delta"] < 0),
+            "free_delta": free_delta, "file_changes": changes[:50],
+            "file_change_count": len(changes),
             "files_available": files_available,
             "new_files": [{"path": x0["path"], "size": x0["size"],
                            "size_h": _core.human(x0["size"])} for x0 in nf_show],

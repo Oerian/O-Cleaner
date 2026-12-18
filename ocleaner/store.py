@@ -396,6 +396,8 @@ def _iter_portable_files(data_dir: Path):
                 continue
             if rel_low == "data/pending-deletes.json" or rel_low == "data/cover-placeholder.img":
                 continue
+            if rel_low.startswith("data/snapshots/history.sqlite3"):
+                continue  # 可移植备份使用同日 JSON 镜像
             if rel_low.startswith("data/app-profile/"):
                 continue
             yield rel, fp

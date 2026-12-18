@@ -776,7 +776,7 @@ provided the program can determine whether the drive is the system drive (by che
 - **Analysis Center**: third primary view unifying eight specialized tools (Big Files, Duplicate Files, App Deep Clean, Bloatware Removal, Disk Snapshots, Downloads Organizer, Disk Migration, and System Slimming) in a consistent ranking-row layout with session caching and tab-switch race guards.
 - **System Slimming (Official Windows Tools)**: safely runs `DISM /StartComponentCleanup`, `powercfg -h on/off`, and Delivery Optimization cache cleanup via `%SystemRoot%\System32` binaries.
 - **One-click restore from Recycle Bin**: in "History → Details", entries moved to the Recycle Bin get a "↩ Restore" link (exact original-path matching).
-- **Disk Snapshots**: Compare the nearest available samples over 1, 7 or 30 days. Missing folders are excluded and nested changes counted once. Newly listed files may already have existed.
+- **Disk Snapshots**: Compare the nearest available samples over 1, 7, 30 or 90 days. Missing folders are excluded and nested changes counted once. Newly listed files may already have existed.
 - **Full-drive search**: search file/folder names across the whole drive from the ranking header.
 - **App Deep Clean**: recursive measurement and structured breakdown for WeChat/WXWork/QQ/Jianying/Docker/HuggingFace/Ollama/pip/npm/Steam-shader caches — cache (dedicated whitelist Recycle Bin cleanup) / data / core semantics, with Rescan button.
 - **Disk Migration**: Close related applications and choose a new folder on another drive. Files are verified with SHA-256 before switching to a Junction. Review any leftover copies. Legacy merged folders require manual review.
