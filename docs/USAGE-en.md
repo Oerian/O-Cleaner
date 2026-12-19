@@ -430,14 +430,15 @@ To add or modify Chinese game names: edit `config/game-names.json` directly; it 
 
 ---
 
-## 4. Scan Speed: Three Scan Engines
+## 4. Scan speed and engine selection
 
-The full-disk scan has three paths. The "Engine" dropdown in the toolbar can force one of them; by default it is left to **Auto**:
-**WizTree is tried first**, and the built-in MFT engine takes the lead only when it measures 10% or faster
-(measured timings are kept in the local `config/engine_speed.json` and recalibrated every 14 days in the background):
+With standard permissions, Auto scans the system drive in parallel. It prefers WizTree if both engines have timings from the last 14 days on that drive with standard permissions and WizTree was over 10% faster. Other drives normally try WizTree first. Administrators can also use the built-in MFT reader on NTFS. The toolbar lets you select WizTree or MFT manually.
+
+The previous ranking is read-only while a scan runs. Changing depth reuses recent data when possible. Run a full scan to refresh it.
 
 | | Method | Characteristics |
 |---|---|---|
+| Parallel | Reads up to four directory branches at once | Skips reparse points and unreadable items, so totals can be lower than actual usage |
 | Recursive (fallback) | PowerShell recursive traversal | No components needed; can scan any directory; slowest |
 | WizTree lookup | Calls WizTree to read the NTFS MFT | NTFS volumes only; no administrator rights required |
 | MFT direct read | Built-in engine parses the NTFS MFT directly | NTFS volumes only; administrator rights required; no third-party components |
