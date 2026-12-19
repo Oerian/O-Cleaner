@@ -389,6 +389,75 @@ def _wiztree_children(dirs: dict[str, int], path: str, limit: int = 60) -> list[
     out.sort(key=lambda x: -x["size"])
     return out[:limit]
 
+def _parallel_table(root: str, min_mb: int) -> dict:
+    """普通权限下按顶层目录并行读取，跳过重解析点，不跨卷。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    floor = min_mb * 1024 * 1024
+
+    def scan(top):
+        dirs, files, exts = {}, {}, {}
+        queue = [top]
+        rows = skipped = 0
+        for path in queue:
+            size = 0
+            key = path.lower()
+            try:
+                with os.scandir(path) as entries:
+                    for item in entries:
+                        try:
+                            info = item.stat(follow_symlinks=False)
+                        except OSError:
+                            skipped += 1
+                            continue
+                        if info.st_file_attributes & 0x400:
+                            skipped += 1
+                            continue
+                        rows += 1
+                        if info.st_file_attributes & 0x10:
+                            queue.append(item.path)
+                            continue
+                        n = info.st_size
+                        size += n
+                        name = item.name
+                        dot = name.rfind(".")
+                        ext = name[dot + 1:dot + 17].lower() if dot >= 0 else ""
+                        stat = exts.setdefault(ext, [0, 0])
+                        stat[0] += n
+                        stat[1] += 1
+                        if n >= floor or path == root:
+                            files.setdefault(key, []).append((name, n, item.path))
+            except OSError:
+                if path == root:
+                    raise
+                skipped += 1
+            dirs[key] = size
+            if path == root:
+                break
+        if top != root:
+            while len(queue) > 1:
+                key = queue.pop().lower()
+                dirs[os.path.dirname(key)] += dirs[key]
+                if dirs[key] < floor:
+                    del dirs[key]
+        return dirs, files, exts, rows, skipped, queue
+
+    dirs, files, exts, rows, skipped, queue = scan(root)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for child, (sizes, items, stats, count, missed, _) in zip(queue[1:], pool.map(scan, queue[1:])):
+            dirs[root.lower()] += sizes[child.lower()]
+            dirs.update(sizes)
+            files.update(items)
+            rows += count
+            skipped += missed
+            for ext, (size, n) in stats.items():
+                bucket = exts.setdefault(ext, [0, 0])
+                bucket[0] += size
+                bucket[1] += n
+    return {"dirs": dirs, "files": files, "rows": rows, "ext": exts,
+            "file_floor_mb": min_mb, "skipped": skipped}
+
+
 def _wiztree_parse(csv_path: str, on_progress=None,
                    file_floor_mb: int | None = None) -> dict:
     """解析 WizTree CSV，返回 {"dirs": {路径:体积}, "files": {父目录:[(名,大小)]}, "rows": n}。

@@ -29,8 +29,31 @@ def check(name: str, cond, detail: str = "") -> None:
 
 
 def audit_regressions():
+    if os.name == "nt":
+        from ocleaner.engines import _parallel_table
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sub = root / "folder" / "nested"
+            sub.mkdir(parents=True)
+            (sub / "a.TXT").write_bytes(b"abc")
+            (root / "b.txt").write_bytes(b"xy")
+            table = _parallel_table(td, 1)
+            check("并行扫描保留根文件并汇总门槛以下的目录",
+                  table["dirs"] == {td.lower(): 5, str(sub.parent).lower(): 3}
+                  and table["ext"] == {"txt": [5, 2]} and table["files"][td.lower()][0][1] == 2)
     from contextlib import nullcontext
     from unittest.mock import patch
+    now = time.time()
+    sample = {"parallel": 40, "parallel_at": now, "wiztree_user": 25,
+              "wiztree_user_at": now, "wiztree": 1, "at": now}
+    with patch.object(app, "_ENGINE_SPEEDS", {"C": sample}):
+        check("普通权限下按本盘近期耗时选择 WizTree", app._prefer_user_wiztree("C"))
+        sample["wiztree_user"] = 38
+        check("小幅差异不切换引擎", not app._prefer_user_wiztree("C"))
+        sample["wiztree_user"] = 25
+        sample["wiztree_user_at"] -= 15 * 86400
+        check("其他引擎更新不会延长旧成绩", not app._prefer_user_wiztree("C"))
+        check("缺少本盘成绩时使用并行扫描", not app._prefer_user_wiztree("D"))
     from ocleaner import analysis as a, scheduler
 
     with tempfile.TemporaryDirectory(prefix="oc-regress-") as temp:

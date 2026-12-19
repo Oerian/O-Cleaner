@@ -1148,30 +1148,24 @@ def scan_disk_overview(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
     eff_mb = DISK_TREE_MIN_CHILD_MB if min_child_mb is None else max(0, min(int(min_child_mb), 10240))
     with _OVERVIEW_REG_LOCK:
         lock = _OVERVIEW_LOCKS.setdefault(letter, threading.Lock())
-    if lock.acquire(blocking=False):
-        prev_q = getattr(_PROG_QUIET, "on", False)
-        _PROG_QUIET.on = bool(quiet)
-        try:
-            r = _scan_overview_reported(drive, max_depth, min_child_mb=eff_mb, force=force)
-            if not r.get("error"):
-                _OVERVIEW_RESULTS[letter] = r
-            return r
-        finally:
-            _PROG_QUIET.on = prev_q
-            lock.release()
-    # 已有同盘扫描在跑：等它结束，复用刚扫出来的结果（等待期间进度条
-    # 继续反映那一次扫描，前端轮询的是同一份快照）。
-    with lock:
-        cached = _OVERVIEW_RESULTS.get(letter)
-    if not force and cached is not None and cached.get("min_child_mb") == eff_mb:
-        return cached
-    # 走到这里说明前一次扫描报错早退或过滤门槛不同：自己重扫一遍。
+    waiting = not lock.acquire(blocking=False)
+    if waiting:
+        lock.acquire()
     prev_q = getattr(_PROG_QUIET, "on", False)
-    _PROG_QUIET.on = bool(quiet)
     try:
-        return _scan_overview_reported(drive, max_depth, min_child_mb=eff_mb, force=force)
+        cached = _OVERVIEW_RESULTS.get(letter)
+        if (waiting and not force and cached and cached.get("min_child_mb") == eff_mb
+                and cached.get("max_depth") == max_depth):
+            return cached
+        _OVERVIEW_RESULTS.pop(letter, None)
+        _PROG_QUIET.on = bool(quiet)
+        r = _scan_overview_reported(drive, max_depth, min_child_mb=eff_mb, force=force)
+        if not r.get("error"):
+            _OVERVIEW_RESULTS[letter] = r
+        return r
     finally:
         _PROG_QUIET.on = prev_q
+        lock.release()
 
 
 # ======================================================================
@@ -1208,12 +1202,13 @@ def _eng_speeds_load() -> None:
         host = platform.node()
     except Exception:
         host = ""
-    if host and _ENGINE_SPEEDS.get("_host") != host:
+    if (host and _ENGINE_SPEEDS.get("_host") != host) or _ENGINE_SPEEDS.get("_timing") != 2:
         keep: dict = {}
         p = _ENGINE_SPEEDS.get("_pref")
         if p in _ENG_PREFS:
             keep["_pref"] = p
         keep["_host"] = host
+        keep["_timing"] = 2
         _ENGINE_SPEEDS = keep
         try:
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -1230,11 +1225,11 @@ def _eng_speed_record(letter: str, engine: str, secs: float) -> None:
         secs = float(secs)
     except (TypeError, ValueError):
         return
-    if not letter or engine not in ("mft", "wiztree") or secs <= 0:
+    if not letter or engine not in ("mft", "wiztree", "parallel", "wiztree_user") or secs <= 0:
         return
     m = _ENGINE_SPEEDS.setdefault(letter, {})
     m[engine] = round(secs, 2)
-    m["at"] = time.time()
+    m["at"] = m[engine + "_at"] = time.time()
     _ENGINE_SPEEDS["_host"] = platform.node()
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -1265,6 +1260,20 @@ def _eng_set_pref(p: str) -> str:
     return p
 
 
+def _prefer_user_wiztree(letter: str) -> bool:
+    """普通权限仅比较最近两周的同权限全盘扫描，避免额外读盘测速。"""
+    data = _ENGINE_SPEEDS.get(letter)
+    if not isinstance(data, dict):
+        return False
+    now = time.time()
+    try:
+        return (all(0 <= now - float(data[k + "_at"]) < 14 * 86400
+                    for k in ("parallel", "wiztree_user"))
+                and 0 < float(data["wiztree_user"]) < float(data["parallel"]) * 0.9)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def _eng_prefer_mft(letter: str) -> bool:
     """auto 模式的「谁快用谁」：两引擎都有近期实测且 MFT 明显更快
     （>10%，留滞后带防抖动）时返回 True；证据不足一律 False ——
@@ -1285,18 +1294,18 @@ def _eng_calibrate_wiztree(letter: str) -> None:
     if not _wiz_ok():
         return
     m = _ENGINE_SPEEDS.get(letter) or {}
-    if m.get("wiztree") and time.time() - (m.get("at") or 0) < 14 * 86400:
+    if m.get("wiztree") and time.time() - (m.get("wiztree_at") or 0) < 14 * 86400:
         return
     if not _ENG_CALIB_LOCK.acquire(blocking=False):
         return
     try:
+        t0 = time.perf_counter()
         csv_path, _werr = _wiztree_export(letter)
         if not csv_path:
             return
         try:
-            t0 = time.time()
             _wiztree_parse(csv_path)
-            _eng_speed_record(letter, "wiztree", time.time() - t0)
+            _eng_speed_record(letter, "wiztree", time.perf_counter() - t0)
         finally:
             _wiztree_cleanup(csv_path)
     except Exception:
@@ -1312,7 +1321,7 @@ def _eng_calibrate_mft(letter: str, root: str) -> None:
     if os.name != "nt" or not is_admin() or not _mft_volume_ntfs(root):
         return
     m = _ENGINE_SPEEDS.get(letter) or {}
-    if m.get("mft") and time.time() - (m.get("at") or 0) < 14 * 86400:
+    if m.get("mft") and time.time() - (m.get("mft_at") or 0) < 14 * 86400:
         return
     if not _ENG_CALIB_LOCK.acquire(blocking=False):
         return
@@ -1369,7 +1378,8 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
     #   * 用户显式偏好（/__oc__/engine/pref，auto / wiztree / mft）；
     #   * auto 模式谁快用谁：两引擎都有实测且 MFT 快 10% 以上才让 MFT 先，
     #     缺省（无实测值）WizTree 在先。
-    mft_ok = IS_WINDOWS and is_admin() and _mft_volume_ntfs(root)
+    admin = is_admin()
+    mft_ok = IS_WINDOWS and admin and _mft_volume_ntfs(root)
     wiz_ok = _wiz_ok()
     pref = _eng_pref()
     if not force:
@@ -1403,18 +1413,18 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
         nonlocal engine, table, r, werr
         prog_set("export", f"正在用 WizTree 读取 {letter}: 盘的 MFT 明细", 10,
                  indeterminate=True)
+        started = time.perf_counter()
         csv_path, werr = _wiztree_export(letter)
         if not csv_path:
             return False
         try:
-            t0 = time.time()
             table = _wiztree_parse(
                 csv_path,
                 on_progress=lambda frac: prog_set(
                     "parse", "正在解析 MFT 明细"
                             f"（{int(frac * 100)}%）", 14 + 56 * frac),
                 file_floor_mb=eff_mb)
-            parsed = time.time() - t0
+            parsed = time.perf_counter() - started
             prog_set("tree", "正在按体积展开目录树", 72)
             roots, rootfiles, total = _wiztree_raw_nodes(
                 root, table, depth_cap,
@@ -1430,8 +1440,8 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
                 _WIZ_DIRS[letter] = {"table": table, "at": time.time(),
                                      "parse_s": round(parsed, 2),
                                      "engine": "wiztree"}
-                _save_scan_snapshot(letter)
-            _eng_speed_record(letter, "wiztree", parsed)
+            _save_scan_snapshot(letter)
+            _eng_speed_record(letter, "wiztree" if admin else "wiztree_user", parsed)
             return True
         except Exception as e:
             table = None
@@ -1479,6 +1489,34 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
             werr = f"MFT 引擎展开失败：{e}"
             return False
 
+    user_system = (pref == "auto" and not admin
+                   and root[:2] == os.environ.get("SystemDrive", "C:").upper())
+    if not r and user_system and wiz_ok and _prefer_user_wiztree(letter):
+        if not _run_wiztree():
+            wiz_ok = try_wiz_first = False
+    if not r and user_system:
+        from ocleaner.engines import _parallel_table
+        prog_set("walk", "正在统计可访问的目录", 10, indeterminate=True)
+        started = time.perf_counter()
+        try:
+            table = _parallel_table(root, eff_mb)
+            elapsed = time.perf_counter() - started
+            roots, rootfiles, total = _wiztree_raw_nodes(
+                root, table, depth_cap, eff_bytes,
+                DISK_TREE_MIN_DESCEND_RATIO, DISK_TREE_MIN_DESCEND_FLOOR,
+                DISK_TREE_MAX_PER_DIR, DISK_TREE_MAX_NODES, DISK_TREE_MAX_DESCENTS)
+        except OSError:
+            table = None
+        else:
+            engine = "parallel"
+            r = {"root": root.lower(), "nodes": roots, "rootfiles": rootfiles,
+                 "total": total, "by_ext": _ext_top(table["ext"])}
+            with _lock:
+                _WIZ_DIRS[letter] = {"table": table, "at": time.time(), "engine": engine,
+                                     "parse_s": round(elapsed, 2)}
+            _eng_speed_record(letter, "parallel", elapsed)
+            _save_scan_snapshot(letter)
+
     if not r:
         if try_wiz_first:
             if not _run_wiztree() and mft_ok:
@@ -1503,7 +1541,7 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
         threading.Thread(target=_eng_calibrate_mft, args=(letter, root),
                          daemon=True).start()
 
-    if engine not in ("wiztree", "mft"):
+    if engine not in ("wiztree", "mft", "parallel"):
         # PowerShell 只有一次阻塞调用，中途进度靠脚本自己往临时文件里写计数
         prog_file = os.path.join(
             tempfile.gettempdir(), f"oc-prog-{os.getpid()}-{letter}.txt")
@@ -1698,7 +1736,7 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
         have = {os.path.normpath(n["path"]).lower() for n in nodes if n.get("path")}
         wiz_tbl = _wiz_table(letter)
         wiz_dirs_tbl = wiz_tbl.get("dirs") \
-            if engine in ("wiztree", "mft") else None
+            if engine in ("wiztree", "mft", "parallel") else None
         cands: list[str] = []
         for common in steam_common:
             c = os.path.normpath(common)
@@ -1773,7 +1811,7 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
     if _pins:
         wiz_tbl = _wiz_table(letter)
         wiz_dirs_tbl2 = wiz_tbl.get("dirs") \
-            if engine in ("wiztree", "mft") else None
+            if engine in ("wiztree", "mft", "parallel") else None
         have2 = {os.path.normpath(n["path"]).lower() for n in nodes if n.get("path")}
         pinned_added = 0
         for pkey in _pins:
@@ -1833,7 +1871,7 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
     # 有 WizTree 时可以直接查内存表，比只靠树里有没有子节点更准：
     # 被体积门槛挡在树外的目录（<50 MB）照样应该允许点开看。
     wiz_dirs = _wiz_table(letter).get("dirs") \
-        if engine in ("wiztree", "mft") else None
+        if engine in ("wiztree", "mft", "parallel") else None
     prog_set("finish", "正在整理可下钻信息", 96)
     parent_keys = {n["parent"] for n in nodes}
     for n in nodes:
@@ -1866,25 +1904,26 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
         "is_admin": is_admin(),
         # 用了哪条扫描路径 —— 界面上要如实告诉用户「快是因为借了 WizTree」
         "engine": engine,
-        "engine_label": ("WizTree MFT 加速" if engine == "wiztree"
+        "skipped": (table or {}).get("skipped", 0),
+        "engine_label": ("并行扫描" if engine == "parallel" else "WizTree MFT 加速" if engine == "wiztree"
                          else "MFT 直读加速" if engine == "mft"
                          else "PowerShell 递归（未安装 WizTree）"),
         "engine_note": (
-            f"WizTree 导出 {table['rows']:,} 行，解析 "
+            f"WizTree 导出 {table['rows']:,} 行，读取及解析 "
             f"{_WIZ_DIRS.get(letter, {}).get('parse_s', '?')} 秒"
             if engine == "wiztree" else
             (f"MFT 直读 {table['rows']:,} 条记录，解析 "
              f"{_WIZ_DIRS.get(letter, {}).get('parse_s', '?')} 秒"
-             if engine == "mft" else (werr or ""))),
+             if engine == "mft" else (f"并行扫描，跳过 {table.get('skipped', 0)} 项" if engine == "parallel" else (werr or "")))),
         # 结构化的行数/秒数：前端英文界面用它拼本地化文案（engine_note 是中文）
-        "engine_rows": (table["rows"] if engine in ("wiztree", "mft") else None),
+        "engine_rows": (table["rows"] if engine in ("wiztree", "mft", "parallel") else None),
         "engine_secs": (_WIZ_DIRS.get(letter, {}).get("parse_s")
-                        if engine in ("wiztree", "mft") else None),
+                        if engine in ("wiztree", "mft", "parallel") else None),
         # 扩展名分布（Top 12 + 其他）：仅 WizTree/MFT 两条加速路径有 ——
         # 都是把全量文件扫进内存表后顺手聚合的；PS 递归路径拿不到全量
         # 文件清单，前端按缺省隐藏该区块。
-        "by_ext": (r.get("by_ext") or [] if engine in ("wiztree", "mft") else []),
-        "subdir_ready": bool(engine in ("wiztree", "mft")),
+        "by_ext": (r.get("by_ext") or [] if engine in ("wiztree", "mft", "parallel") else []),
+        "subdir_ready": bool(engine in ("wiztree", "mft", "parallel")),
     }
 
 
@@ -2072,7 +2111,7 @@ def list_subdirs(drive: str, path: str, limit: int = 80) -> dict:
         # 前端要如实标注「未测」，不能当成 0 处理。
         "partial": partial,
         "note": ("无 MFT 加速：本层体积为现场测量，超时部分标为未测"
-                 if engine != "wiztree" else ""),
+                 if engine == "powershell" else ""),
         "parent_size": (cached["table"]["dirs"].get(os.path.normpath(p).lower(), 0)
                         if cached and cached.get("table") else 0),
         "listed_total": sum(c["size"] for c in children),
@@ -4556,9 +4595,11 @@ def build_scan(drive: str | None = None, custom_path: str | None = None,
     targets = build_targets(letter, custom_path)
     if scope == "drive":
         targets = [t for t in targets if is_drive_specific(t)]
+    from concurrent.futures import ThreadPoolExecutor
     results = []
-    for t in targets:
-        info = measure_target(t, letter)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        measurements = list(pool.map(lambda target: measure_target(target, letter), targets))
+    for t, info in zip(targets, measurements):
         results.append({
             "id": t["id"], "base_id": t.get("base_id", t["id"]),
             "size": info.get("size", 0), "size_h": human(info.get("size", 0)),

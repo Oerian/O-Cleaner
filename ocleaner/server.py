@@ -341,6 +341,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(_core.apply_lang_payload(
                 _core.build_state(q.get("drive"), q.get("custom"),
                             q.get("scope", "all")), q.get("lang")))
+        if route == "/__oc__/overview-preview":
+            letter = str(q.get("drive") or "").upper()
+            if len(letter) != 1 or letter not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+                return self._json({})
+            latest = max(_core.SNAPSHOTS_DIR.glob(f"{letter}-????-??-??.json"), default=None)
+            if latest:
+                data = _core._load_json(latest, {}, use_cache=False)
+                if isinstance(data, dict) and isinstance(data.get("dirs"), list):
+                    rows = [x for x in data["dirs"] if isinstance(x, dict)
+                            and isinstance(x.get("path"), str)
+                            and x["path"].lower().startswith(letter.lower() + ":\\")
+                            and x["path"].rstrip("\\").count("\\") == 1
+                            and isinstance(x.get("size"), int)]
+                    rows.sort(key=lambda x: -x["size"])
+                    return self._json({"date": latest.stem[2:], "dirs": rows[:8]})
+            return self._json({})
         if route == "/__oc__/progress":
             # 前端在全盘扫描期间每 0.5 秒轮询一次，用来画真实进度条
             return self._json(_core.prog_snapshot())

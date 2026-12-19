@@ -1864,7 +1864,7 @@ def phase1() -> None:
 
                     "C": {"wiztree": 5.0, "mft": 2.0, "at": 1.0},
 
-                    "_pref": "wiztree", "_host": _host}),
+                    "_pref": "wiztree", "_host": _host, "_timing": 2}),
 
                     encoding="utf-8")
 
@@ -2142,7 +2142,7 @@ def phase1() -> None:
 
 
 
-            # ④ 概览同样生效：非管理员 → WizTree（即使 NTFS 也不走 MFT）
+            # ④ 普通权限系统盘：自动并行与显式 WizTree
 
             app.is_admin = lambda: False
 
@@ -2158,9 +2158,19 @@ def phase1() -> None:
 
             _wiz_calls.clear(); _clean_calls.clear()
 
+            from unittest.mock import patch as patch_scan
+            with patch_scan.dict(os.environ, {"SystemDrive": "C:"}), patch_scan(
+                    "ocleaner.engines._parallel_table",
+                    return_value={"rows": 1, "dirs": {}, "files": {}, "ext": {}, "skipped": 2}):
+                app._ENGINE_SPEEDS["_pref"] = "auto"
+                fast = app._scan_overview_impl("C", max_depth=1, force=True)
+                check("普通权限自动并行扫描系统盘", fast.get("engine") == "parallel"
+                      and fast.get("skipped") == 2 and not _wiz_calls)
+
+            app._ENGINE_SPEEDS["_pref"] = "wiztree"
             r8 = app._scan_overview_impl("C", max_depth=1)
 
-            check("非管理员自动改用：概览扫描走 WizTree 不碰 MFT",
+            check("普通权限手动选择 WizTree 不碰 MFT",
 
                   r8.get("engine") == "wiztree" and _wiz_calls == ["C"]
 

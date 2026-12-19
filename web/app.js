@@ -2098,7 +2098,7 @@ function renderHistory() {
 /* 二轮审计方向 1：清理记录明细弹窗 —— 逐项可读表格，回答「到底删没删某个文件夹」 */
 async function openHistoryDetail(timeStr) {
   $("modal").innerHTML = `<h2>${t("hist.detailTitle2", "清理明细")}</h2>
-    <div class="mbody"><div class="empty"><span class="spin"></span>${t("dup.loading", "加载中…")}</div></div>`;
+    <div class="mbody"><div class="empty"><span class="spin"></span>${t("dup.loading","正在检查重复文件…")}</div></div>`;
   $("mask").classList.add("on");
   let e;
   try {
@@ -2517,6 +2517,8 @@ async function doClean() {
     selPaths.clear();        // 已清理的路径勾选作废；树数字已过期，界面会提示
     _bfSelPaths.clear();
     _dupSelPaths.clear();
+    if (fsScanDrive === drive) fsAbort?.abort();
+    dirtyScanDrives.add(drive);
     FS_CACHE.delete(drive);  // 清理后磁盘内容变了，缓存的扫描结果一并作废
     // 包含关系去重的如实提示：外层项被跳过、只清了最小项
     if (Array.isArray(data.merged) && data.merged.length)
@@ -2965,11 +2967,12 @@ const BIG_CONTAINERS = new Set([
 ]);
 // 在途全盘扫描属于哪个盘、用什么作废。换盘时旧盘的扫描必须作废重开：
 // 否则「扫描中」守卫会把新盘的扫描吞掉，用户点 E 盘却一直看 C 盘的扫描面板。
-let fsScanDrive = null, fsAbort = null, fsScanDepth = null;
+let fsScanDrive = null, fsAbort = null, fsScanDepth = null, fsScanMin = null;
 /* 换盘提速：每个盘最近一次全盘扫描结果缓存 10 分钟。来回切盘时不再
    重新扫描（系统盘一扫几分钟），过期或点了「全盘扫描本盘」才真扫。
    缓存只存树本身；勾选状态不缓存（selPaths 在恢复时照常清空）。 */
 const FS_CACHE = new Map();
+const dirtyScanDrives = new Set();
 const FS_CACHE_TTL = 10 * 60 * 1000;
 
 function setToolbars(visible, mode) {
@@ -3066,8 +3069,11 @@ async function startFullScan(forceRescan = false) {
   const depth = Math.min(5, Math.max(1, parseInt($("fsDepthSel").value, 10) || 1));
   const minMb = Math.max(0, Math.min(10240, parseInt($("fsMinSel")?.value, 10) || 0));
   // 结果缓存命中：同一个盘、同一层数与过滤门槛、10 分钟内 → 直接展示，不重扫
+  const scanLetter = drive;
+  forceRescan = forceRescan || dirtyScanDrives.has(scanLetter);
   const hit = FS_CACHE.get(drive);
   if (!forceRescan && hit && hit.depth === depth && hit.minMb === minMb && Date.now() - hit.at < FS_CACHE_TTL) {
+    fsAbort?.abort();
     FS = hit.fs;
     fsStack = [];
     selPaths.clear();          // 新树新路径：按路径勾选作废
@@ -3079,17 +3085,18 @@ async function startFullScan(forceRescan = false) {
     requestAnimationFrame(() => drawDiskTrend());
     const mins = Math.max(1, Math.round((Date.now() - hit.at) / 60000));
     $("fsHint").textContent =
-      t("fs.cachedResult","{drive}: 盘 · {mins} 分钟前的扫描结果（点「全盘扫描本盘」强制重扫）")
+      t("fs.cachedResult","{drive}: 盘 · {mins} 分钟前扫描，点「全盘扫描本盘」刷新")
         .replace("{drive}", drive).replace("{mins}", mins);
     return;
   }
   if ($("fsScanning")) {
-    if (fsScanDrive === drive && fsScanDepth === depth) { showFullView(); return; }
+    if (!fsAbort?.signal.aborted && fsScanDrive === drive && fsScanDepth === depth && fsScanMin === minMb) { showFullView(); return; }
     fsAbort?.abort();
   }
   const ac = fsAbort = new AbortController();
   fsScanDrive = drive;
   fsScanDepth = depth;
+  fsScanMin = minMb;
   const b = $("btnFullScan");
   b.disabled = true; b.textContent = t("fs.scanningFull","全盘扫描中…");
   switchView("full");
@@ -3098,7 +3105,20 @@ async function startFullScan(forceRescan = false) {
   $("fsNav").innerHTML = "";
   // 排行区先给占位：扫描期间这里一片空白会让用户以为面板坏了；
   // 扫描完成后 renderChart() 会整体覆盖掉这段 HTML
-  $("fsChart").innerHTML = `<div class="empty" style="margin:0"><span class="spin" style="width:13px;height:13px;border-width:2px;display:inline-block;vertical-align:-2px;margin-right:7px"></span>${t("fs.chartPending","扫描完成后，这里会显示占用排行与下钻入口。")}</div>`;
+  $("fsChart").innerHTML = `<div class="empty" style="margin:0"><span class="spin" style="width:13px;height:13px;border-width:2px;display:inline-block;vertical-align:-2px;margin-right:7px"></span>${t("fs.chartPending","正在统计目录大小…")}</div>`;
+  const preview = $("fsChart").firstElementChild;
+  apiJSON(API + "/__oc__/overview-preview?drive=" + encodeURIComponent(drive), {signal: ac.signal})
+    .then(data => {
+      if (!preview.isConnected || ac.signal.aborted || fsAbort !== ac || !data?.dirs?.length) return;
+      preview.textContent = t("fs.preview","{date} 的部分目录 · 正在更新").replace("{date}", data.date);
+      for (const item of data.dirs) {
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex;justify-content:space-between;gap:12px;margin-top:6px;overflow-wrap:anywhere";
+        row.innerHTML = "<span>" + esc(item.path) + "</span><b>" + fmt(item.size) + "</b>";
+        preview.appendChild(row);
+      }
+    }).catch(() => {});
+
   $("fsModes").innerHTML = "";
 
   // 系统盘（小文件极多）可能要几分钟。进度必须反映真实阶段：
@@ -3120,8 +3140,8 @@ async function startFullScan(forceRescan = false) {
         <span class="scanhint" id="scanHint"></span>
       </div>
       <div class="scanfacts">
-        ${t("scan.facts","展开 {n} 层；更深处点击任意目录下钻看子项（可按占用/名称排序）。").replace("{n}", depth)}
-        <b>${t("scan.keepOpen","请保持本窗口与命令行窗口开启。")}</b>
+        ${t("scan.facts","显示 {n} 层目录，点击目录查看下一级。").replace("{n}", depth)}
+        <b>${t("scan.keepOpen","扫描期间请勿关闭窗口。")}</b>
         <span id="scanEngHint">${(() => {
           const ep = ($("engPref") && $("engPref").value) || "auto";
           const wiz = !!STATE?.wiztree?.found;
@@ -3131,13 +3151,13 @@ async function startFullScan(forceRescan = false) {
                        : t("scan.mftNeedAdmin","（MFT 需管理员权限，将回退可用引擎）");
           }
           if (ep === "wiztree") {
-            return wiz ? t("scan.wizOn","（已启用 WizTree 加速）")
-                       : t("scan.wizOff","（未装 WizTree，逐目录递归会慢一些）");
+            return wiz ? t("scan.wizOn","（WizTree）")
+                       : t("scan.wizOff","（逐目录扫描）");
           }
-          if (wiz && adm) return t("scan.autoBoth","（自动择快：WizTree / 内置 MFT）");
-          if (wiz) return t("scan.wizOn","（已启用 WizTree 加速）");
+          if (!adm || wiz) return t("scan.autoBoth","（自动选择扫描方式）");
+          if (wiz) return t("scan.wizOn","（WizTree）");
           if (adm) return t("scan.mftOn","（已启用内置 MFT 直读）");
-          return t("scan.wizOff","（未装 WizTree，逐目录递归会慢一些）");
+          return t("scan.wizOff","（逐目录扫描）");
         })()}</span>
       </div>
     </div>`;
@@ -3154,8 +3174,8 @@ async function startFullScan(forceRescan = false) {
     if (st && p && p.text) st.textContent = p.text;
     if (eh && p && p.stage) {
       if (p.stage === "mft") eh.textContent = t("scan.mftOn","（已启用内置 MFT 直读）");
-      else if (p.stage === "export" || p.stage === "parse") eh.textContent = t("scan.wizOn","（已启用 WizTree 加速）");
-      else if (p.stage === "walk" || p.stage === "ps") eh.textContent = t("scan.wizOff","（未装 WizTree，逐目录递归会慢一些）");
+      else if (p.stage === "export" || p.stage === "parse") eh.textContent = t("scan.wizOn","（WizTree）");
+      else if (p.stage === "walk" || p.stage === "ps") eh.textContent = t("scan.wizOff","（逐目录扫描）");
     }
     if (hint) hint.textContent = ind
       ? t("fs.progressInd","这一步无法预知总工作量，条纹表示仍在推进")
@@ -3174,15 +3194,17 @@ async function startFullScan(forceRescan = false) {
   poll();
   try {
     const inflight = !forceRescan && _PREWARM_INFLIGHT.get(drive);
-    const r = inflight
-      ? await inflight
-      : await apiJSON(`${API}/__oc__/overview?drive=${drive}`
+    let r = inflight ? await inflight : null;
+    if (ac.signal.aborted || fsAbort !== ac || drive !== scanLetter) return;
+    if (!r || r.max_depth !== depth || r.min_child_mb !== minMb) r = await apiJSON(`${API}/__oc__/overview?drive=${drive}`
                                  + `&depth=${depth}&min_mb=${minMb}`
                                  + `${forceRescan ? "&force=1" : ""}&lang=${langParam()}`,
                                  { signal: ac.signal });
+    if (ac.signal.aborted || fsAbort !== ac || drive !== scanLetter) return;
     if (!r || r.error) throw new Error((r && r.error) || "scan failed");
     FS = r;
-    FS_CACHE.set(fsScanDrive, { fs: r, depth, minMb, at: Date.now() });
+    dirtyScanDrives.delete(scanLetter);
+    FS_CACHE.set(scanLetter, { fs: r, depth, minMb, at: Date.now() });
     if (r.engine === "wiztree" || r.engine === "mft") {
       schedulePrewarmDrives(depth, minMb);
     }
@@ -3360,15 +3382,17 @@ function renderOverview() {
     ${FS.engine ? `<div class="enginebar ${FS.engine === "wiztree" || FS.engine === "mft" ? "fast" : ""}">
       <b>${FS.engine === "wiztree" ? t("fs.mftFast2","WizTree MFT 加速")
           : FS.engine === "mft" ? t("fs.mftOwn2","MFT 直读加速")
+          : FS.engine === "parallel" ? t("fs.parallel","并行扫描")
           : t("fs.psWalk","PowerShell 递归扫描")}</b>
       <span>${FS.engine_rows != null
-        ? (FS.engine === "mft"
+        ? (FS.engine === "parallel" ? t("fs.parallelStat","{n} 项 · {s} 秒 · 跳过 {k} 个链接或无法读取的项目").replace("{k}", FS.skipped)
+            : FS.engine === "mft"
             ? t("fs.mftOwnStat","MFT 直读 {n} 条记录，解析 {s} 秒")
-            : t("fs.mftStat","WizTree 导出 {n} 行，解析 {s} 秒"))
+            : t("fs.mftStat","WizTree · {n} 项 · 读取及解析 {s} 秒"))
             .replace("{n}", Number(FS.engine_rows).toLocaleString())
             .replace("{s}", String(FS.engine_secs))
         : esc(FS.engine_note || "")}</span>
-      ${FS.engine !== "wiztree" && FS.engine !== "mft"
+      ${FS.engine === "powershell"
         ? t("fs.psHint","<span>未提权且未安装 WizTree</span>")
         : ""}
     </div>` : ""}
@@ -4562,7 +4586,7 @@ function renderSubdirList(it, r) {
       <div class="dh">${t("part.allKids","全部子项 · 共 {v}").replace("{v}", esc(r.listed_total_h || fmt(r.listed_total || 0)))}</div>
       <div class="plist">${kids.map(row).join("")}</div>
       <div class="dtip">${t("part.treeTip",
-        "带「▸ 可继续展开」的目录可以点开继续往下拆（WizTree 加速下任意层都是即时返回）。绿色是知识库判定可清理的，橙红是建议保留的，灰色是知识库不认识、工具不做判断的。")}</div>
+        "点击 ▸ 查看子目录。绿色表示可清理，橙红色建议保留，灰色表示暂无建议。")}</div>
     </div>
     ${r.engine === "wiztree" || r.engine === "mft"
       ? `<div class="enginebar fast"><b>${r.engine === "mft"
@@ -4611,7 +4635,7 @@ async function showPartition(it) {
       encodeURIComponent(FS.drive || "")}&path=${encodeURIComponent(it.path)}&limit=400&lang=${langParam()}`);
     r = await res.json();
   } catch (e) { /* 落到下面的 partition 兜底 */ }
-  if (r && !r.error && r.engine === "wiztree" && (r.children || []).length) {
+  if (r && !r.error && ["wiztree", "mft", "parallel"].includes(r.engine) && (r.children || []).length) {
     renderSubdirList(it, r);
     bindPartReveal();
     return;
@@ -4690,6 +4714,7 @@ try {
 } catch (e) { /* 存储不可用就算了 */ }
 $("fsDepthSel").addEventListener("change", () => {
   try { localStorage.setItem("oc-fs-depth", $("fsDepthSel").value); } catch (e) {}
+  if (view === "full") startFullScan();
 });
 function applyFsMinValue(val) {
   const sel = $("fsMinSel");
@@ -4742,6 +4767,7 @@ $("engPref").addEventListener("change", async () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ pref: $("engPref").value }) });
+    FS_CACHE.clear();
     const eh = $("scanEngHint");
     if (eh) {
       const ep = r.pref || $("engPref").value;
@@ -4749,11 +4775,11 @@ $("engPref").addEventListener("change", async () => {
       eh.textContent = ep === "mft"
         ? (adm ? t("scan.mftOn","（已选内置 MFT 直读）") : t("scan.mftNeedAdmin","（MFT 需管理员权限，将回退可用引擎）"))
         : ep === "wiztree"
-        ? (wiz ? t("scan.wizOn","（已启用 WizTree 加速）") : t("scan.wizOff","（未装 WizTree，逐目录递归会慢一些）"))
-        : (wiz && adm ? t("scan.autoBoth","（自动择快：WizTree / 内置 MFT）")
-           : wiz ? t("scan.wizOn","（已启用 WizTree 加速）")
+        ? (wiz ? t("scan.wizOn","（WizTree）") : t("scan.wizOff","（逐目录扫描）"))
+        : (!adm || wiz ? t("scan.autoBoth","（自动选择扫描方式）")
+           : wiz ? t("scan.wizOn","（WizTree）")
            : adm ? t("scan.mftOn","（已启用内置 MFT 直读）")
-           : t("scan.wizOff","（未装 WizTree，逐目录递归会慢一些）"));
+           : t("scan.wizOff","（逐目录扫描）"));
     }
     toast(t("eng.saved","扫描引擎偏好已保存：{p}").replace("{p}", r.pref || "?"));
   } catch (e) { toast(String(e && e.message || e)); }
@@ -4892,7 +4918,7 @@ async function openBigFiles() {
   const anSeq = ++_anSeq;
   $("analysisStage").innerHTML = `<h2>${t("bf.title", "全盘大文件排行")}</h2>
     <div class="mbody"><div class="empty"><span class="spin"></span>
-      ${t("bf.loading", "正在全盘遍历大文件（管理员 + NTFS 时由 MFT 引擎秒级完成）…")}</div></div>`;
+      ${t("bf.loading","正在查找大文件…")}</div></div>`;
   let r;
   try {
     r = await apiJSON(`${API}/__oc__/bigfiles`, {
@@ -5012,7 +5038,7 @@ async function openDupFiles() {
   const anSeq = ++_anSeq;
   $("analysisStage").innerHTML = `<h2>${t("dup.title", "重复大文件")}</h2>
     <div class="mbody"><div class="empty"><span class="spin"></span>
-      ${t("dup.loading", "正在核对采样哈希（基于扫描缓存，很快）…")}</div>
+      ${t("dup.loading","正在检查重复文件…")}</div>
       <div id="dupProg" class="hint" style="margin-top:8px"></div></div>`;
   const progTimer = setInterval(async () => {
     if (_anSeq !== anSeq) { clearInterval(progTimer); return; }
@@ -5133,7 +5159,7 @@ async function openDupFiles() {
           .replace("{v}", fmt((r.floor_mb || 100) * 1024 * 1024))}</div>`}
     <div id="dupFilterEmpty" class="empty" style="display:none">${t("dup.filterEmpty", "没有符合该扩展名的重复文件组")}</div>
     <div style="text-align:right;padding-top:10px">
-      <span class="hint">${t("dup.useGlobal", "勾选后用底部全局「清理选中项」按钮执行")}</span>
+      <span class="hint">${t("dup.useGlobal","选好文件后，点击底部的「清理选中项」。")}</span>
       <button class="tiny" id="dupClose">${t("cc.close", "关闭")}</button></div></div>`;
   $("dupClose").addEventListener("click", showFullView);
   const syncPicked = () => {
@@ -5341,7 +5367,7 @@ async function openSysSlim() {
   $("analysisStage").innerHTML = `<h2>${esc(t("slim.title", "Windows 官方组件安全瘦身"))}</h2>
     <div class="mbody">
       <div style="color:var(--dim);font-size:12.5px;margin-bottom:12px;line-height:1.6">
-        ${esc(t("slim.intro", "以下操作均调用 Windows 官方内置维护命令执行，绝不直接强删系统保护文件；执行前需具备管理员权限。"))}
+        ${esc(t("slim.intro","使用 Windows 自带的维护工具，需要管理员权限。"))}
       </div>
       ${!adm ? `<div class="hint" style="margin-bottom:10px">
         ${esc(t("slim.needAdm", "当前为普通权限，请先点击顶部「一键提权重启」后再执行。"))}</div>` : ""}
@@ -5431,7 +5457,7 @@ async function openBloatware(fresh = false) {
           ${a.install_location ? `<span class="d">${esc(a.install_location)}</span>` : ""}</div>
         ${(a.uninstall || a.quiet) ? `<div class="d">
           <button class="tiny bw-un" data-i="${i}">${t("bw.uninstall", "① 跑官方卸载程序")}</button>
-          <span class="hint">${t("bw.unTip", "卸载向导走完后回来点「② 清扫残留」")}</span></div>` : ""}
+          <span class="hint">${t("bw.unTip","卸载完成后，点击「② 清扫残留」。")}</span></div>` : ""}
         ${(a.residue_dirs || []).length ? `<div class="d">${t("bw.residue", "已知残留目录：")}${esc(a.residue_dirs.join("、"))}</div>` : ""}
         ${(a.residue_dirs || []).length || a.reg_key ? `<div class="d">
           <button class="tiny bw-sw" data-i="${i}">${t("bw.sweep", "② 清扫残留（目录入回收站 + 注册表键）")}</button></div>` : ""}
@@ -5486,7 +5512,7 @@ async function openJunctionMove() {
     $("analysisStage").innerHTML = `<h2>${t("jm.batchTitle", "批量搬家（{n} 个目录）")
         .replace("{n}", JM_BATCH.length)}</h2>
       <div class="mbody">
-        <div class="d">${t("jm.batchIntro", "以下勾选目录将整体迁移到目标盘（Junction 透明映射，逐个校验，失败或切换工具后停止后续目录）：")}</div>
+        <div class="d">${t("jm.batchIntro","依次迁移并校验以下目录。迁移失败或切换工具时，剩余目录将暂停迁移。")}</div>
         <div class="d">${(() => {
           const maxS = Math.max(1, ...JM_BATCH.map(x0 => x0.s || 0));
           return JM_BATCH.map(x0 => {
@@ -5501,7 +5527,7 @@ async function openJunctionMove() {
           <select id="jmDrive" style="width:100%">${others.map(d0 => `<option>${d0}:</option>`).join("")}</select></div>
         <div class="d"><label>${t("jm.sub", "目标子文件夹（可选，自动创建）：")}</label>
           <input type="text" id="jmSub" style="width:100%" placeholder="${t("jm.subPh", "留空 = 迁到目标盘根目录下")}"></div>
-        <div class="d hint">${t("jm.warn", "请关闭相关程序。目标必须是新目录，复制后将逐文件校验内容；已有目录不会合并。")}</div>
+        <div class="d hint">${t("jm.warn","请先关闭相关程序。目标目录必须是新目录，复制后会逐个核对文件。")}</div>
         <div style="text-align:right;padding-top:10px">
           <button class="go" id="jmGo">${t("jm.go", "开始批量搬家")}</button>
           <button class="tiny" id="jmClose">${t("cc.close", "关闭")}</button></div></div>`;
@@ -5545,7 +5571,7 @@ async function openJunctionMove() {
   }
   $("analysisStage").innerHTML = `<h2>${t("jm.title", "磁盘迁移")}</h2>
     <div class="mbody">
-      <div class="d">${t("jm.intro", "把占空间又不能删的目录整体迁移到其他盘，原位置建立 NTFS Junction 透明映射，程序无感知；全程可校验、可一键迁回。")}</div>
+      <div class="d">${t("jm.intro","把目录移到其他盘，原路径仍可使用。需要时可迁回。")}</div>
       <div class="d"><label>${t("jm.src", "源目录：")}</label>
         <input type="text" id="jmSrc" style="width:100%" placeholder="C:\\Users\\xx\\AppData\\Local\\SomeApp"></div>
       <div class="d"><label>${t("jm.mode", "目标：")}</label>
@@ -5558,7 +5584,7 @@ async function openJunctionMove() {
         : `<span class="hint">${t("jm.noDrive", "未发现其他本地盘")}</span>`}</div>
       <div class="d" id="jmCustomRow" style="display:none"><label>${t("jm.path", "目标路径：")}</label>
         <input type="text" id="jmDst" style="width:100%" placeholder="D:\\Moved\\SomeApp"></div>
-      <div class="d hint">${t("jm.warn", "请关闭相关程序。目标必须是新目录，复制后将逐文件校验内容；已有目录不会合并。")}</div>
+      <div class="d hint">${t("jm.warn","请先关闭相关程序。目标目录必须是新目录，复制后会逐个核对文件。")}</div>
       <div style="text-align:right;padding-top:10px">
         <button class="go" id="jmGo">${t("jm.go", "开始搬家")}</button>
         <button class="tiny" id="jmClose">${t("cc.close", "关闭")}</button></div></div><div id="jmRecs"></div>`;
@@ -5726,7 +5752,7 @@ async function openSnapDiff(selDrive) {
     box.innerHTML = `
       <div class="t"><b>${esc(r.past_date)} → ${esc(r.latest_date)}</b></div>
       <div class="d">${t("sd.compared", "可比目录变化")}　+${fmt(r.growth_bytes)}　−${fmt(r.shrink_bytes)}</div>
-      <div class="d hint">${t("sd.unknown", "单侧缺失的目录未计入，结果仅覆盖已采样目录。缺失数")} ${r.unmatched_dirs}</div>
+      <div class="d hint">${t("sd.unknown","仅比较两次扫描都记录的目录。未匹配目录数")} ${r.unmatched_dirs}</div>
       <div class="d">${t("sd.freeChange", "整盘可用空间变化")} · <b>${Number.isFinite(r.free_delta) ? signed(r.free_delta) : t("sd.missing", "缺少可比容量记录")}</b></div>
       ${spineChart}
       ${Object.keys(r.series || {}).length ? `<details class="sdChanges" open>
@@ -5775,7 +5801,7 @@ async function openSnapDiff(selDrive) {
             <span class="fsize">${fmt(g0.size)}</span>
           </div>
           <div class="vtrack"><i class="vfill" style="width:${w0}%;background:linear-gradient(90deg,var(--warn),var(--danger))"></i></div>
-          <div class="vdesc">${t("sd.nfDesc", "新入榜不一定是新建文件 · 展开查看明细")}</div>
+          <div class="vdesc">${t("sd.nfDesc","首次上榜的文件可能早已存在，点击查看详情。")}</div>
         </div>
         <div class="vrow-kids" id="nfk${gi}" style="display:none">
           ${g0.files.map(f0 => `
@@ -5868,7 +5894,7 @@ async function openAppClean(fresh = false) {
         `).join("")}
       </div>`).join("")
       : `<div class="empty">${t("ac.none", "签名库里的应用数据目录在本机均未发现")}</div>`}
-    <div class="d hint">${t("ac.tip", "core 项（聊天数据库等）永远不可清理；data 项（接收的文件等）请自行确认后处理。")}</div>
+    <div class="d hint">${t("ac.tip","聊天数据库等核心文件不能清理。删除接收的文件前，请确认不再需要。")}</div>
     <div style="text-align:right;padding-top:10px">
       <button class="tiny" id="acRescan">${t("ac.rescan", "重新扫描")}</button>
       <button class="tiny" id="acClose">${t("cc.close", "关闭")}</button></div></div>`;
