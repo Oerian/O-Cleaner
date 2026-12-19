@@ -37,7 +37,17 @@ def audit_regressions():
             sub.mkdir(parents=True)
             (sub / "a.TXT").write_bytes(b"abc")
             (root / "b.txt").write_bytes(b"xy")
-            table = _parallel_table(td, 1)
+            progress = []
+            table = _parallel_table(td, 1, on_progress=progress.append)
+            check("并行计数单调且与最终总数一致", progress == sorted(progress)
+                  and progress[-1] == table["rows"] == 4)
+            more = sub.parent / "sibling"
+            more.mkdir()
+            (more / "c.bin").write_bytes(b"123456")
+            complete = _parallel_table(td, 0)
+            check("不同分支仅汇总一次", complete["dirs"][td.lower()] == 11
+                  and complete["dirs"][str(sub.parent).lower()] == 9
+                  and complete["dirs"][str(more).lower()] == 6)
             check("并行扫描保留根文件并汇总门槛以下的目录",
                   table["dirs"] == {td.lower(): 5, str(sub.parent).lower(): 3}
                   and table["ext"] == {"txt": [5, 2]} and table["files"][td.lower()][0][1] == 2)

@@ -389,19 +389,40 @@ def _wiztree_children(dirs: dict[str, int], path: str, limit: int = 60) -> list[
     out.sort(key=lambda x: -x["size"])
     return out[:limit]
 
-def _parallel_table(root: str, min_mb: int) -> dict:
+def _parallel_table(root: str, min_mb: int, on_progress=None) -> dict:
     """普通权限下按顶层目录并行读取，跳过重解析点，不跨卷。"""
     from concurrent.futures import ThreadPoolExecutor
 
     floor = min_mb * 1024 * 1024
 
+    total_read = 0
+    progress_lock = threading.Lock()
+
+    def report(delta):
+        nonlocal total_read
+        if delta and on_progress:
+            with progress_lock:
+                total_read += delta
+                on_progress(total_read)
+
     def scan(top):
         dirs, files, exts = {}, {}, {}
-        queue = [top]
+        branches = []
         rows = skipped = 0
-        for path in queue:
-            size = 0
+        # None 标记目录的所有子项已处理。此时可以累加并释放小目录。
+        stack = [(top, None)]
+        while stack:
+            path, parent = stack.pop()
+            if path is None:
+                key = parent
+                dirs[os.path.dirname(key)] += dirs[key]
+                if dirs[key] < floor:
+                    del dirs[key]
+                continue
             key = path.lower()
+            if path != top:
+                stack.append((None, key))
+            size = 0
             try:
                 with os.scandir(path) as entries:
                     for item in entries:
@@ -414,8 +435,13 @@ def _parallel_table(root: str, min_mb: int) -> dict:
                             skipped += 1
                             continue
                         rows += 1
+                        if rows % 4096 == 0:
+                            report(4096)
                         if info.st_file_attributes & 0x10:
-                            queue.append(item.path)
+                            if path == root:
+                                branches.append(item.path)
+                            else:
+                                stack.append((item.path, None))
                             continue
                         n = info.st_size
                         size += n
@@ -432,19 +458,12 @@ def _parallel_table(root: str, min_mb: int) -> dict:
                     raise
                 skipped += 1
             dirs[key] = size
-            if path == root:
-                break
-        if top != root:
-            while len(queue) > 1:
-                key = queue.pop().lower()
-                dirs[os.path.dirname(key)] += dirs[key]
-                if dirs[key] < floor:
-                    del dirs[key]
-        return dirs, files, exts, rows, skipped, queue
+        report(rows % 4096)
+        return dirs, files, exts, rows, skipped, branches
 
-    dirs, files, exts, rows, skipped, queue = scan(root)
+    dirs, files, exts, rows, skipped, branches = scan(root)
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for child, (sizes, items, stats, count, missed, _) in zip(queue[1:], pool.map(scan, queue[1:])):
+        for child, (sizes, items, stats, count, missed, _) in zip(branches, pool.map(scan, branches)):
             dirs[root.lower()] += sizes[child.lower()]
             dirs.update(sizes)
             files.update(items)

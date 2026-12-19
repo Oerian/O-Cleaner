@@ -3,7 +3,7 @@
 
   "app": {
     "name": "O-Cleaner",
-    "version": "2.22",
+    "version": "2.23",
     "port": 8770,
     "tagline": ""
   },

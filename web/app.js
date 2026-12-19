@@ -3172,13 +3172,17 @@ async function startFullScan(forceRescan = false) {
     bar.firstElementChild.style.width =
       ind ? "" : Math.max(3, Math.min(100, Number(p.pct) || 0)) + "%";
     if (st && p && p.text) st.textContent = p.text;
-    if (eh && p && p.stage) {
-      if (p.stage === "mft") eh.textContent = t("scan.mftOn","（已启用内置 MFT 直读）");
-      else if (p.stage === "export" || p.stage === "parse") eh.textContent = t("scan.wizOn","（WizTree）");
-      else if (p.stage === "walk" || p.stage === "ps") eh.textContent = t("scan.wizOff","（逐目录扫描）");
+    const stage = p?.phase || p?.stage;
+    if (eh && stage) {
+      if (stage === "parallel") eh.textContent = t("fs.parallel","并行扫描");
+      else if (stage === "mft") eh.textContent = t("scan.mftOn","（已启用内置 MFT 直读）");
+      else if (stage === "export" || stage === "parse") eh.textContent = t("scan.wizOn","（WizTree）");
+      else if (stage === "walk" || stage === "ps") eh.textContent = t("scan.wizOff","（逐目录扫描）");
     }
-    if (hint) hint.textContent = ind
-      ? t("fs.progressInd","这一步无法预知总工作量，条纹表示仍在推进")
+    if (hint && stage === "parallel" && p.items_read) {
+      hint.textContent = t("fs.itemsRead","已读取 {n} 项").replace("{n}", Number(p.items_read).toLocaleString());
+    } else if (hint) hint.textContent = ind
+      ? t("fs.progressInd","正在统计，请稍候…")
       : t("fs.progressPct","整体进度 {n}%").replace("{n}", Math.round(p.pct));
   };
   // P3-3：轮询防重叠 —— 慢速机器上单次 /progress 响应超过 500ms 时，

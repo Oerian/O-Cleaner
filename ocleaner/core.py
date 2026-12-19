@@ -1496,10 +1496,18 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
             wiz_ok = try_wiz_first = False
     if not r and user_system:
         from ocleaner.engines import _parallel_table
-        prog_set("walk", "正在统计可访问的目录", 10, indeterminate=True)
+        prog_set("parallel", "正在统计可访问的目录", 10, indeterminate=True)
+
+        def report_read(count):
+            with _PROG_LOCK:
+                if (_SCAN_PROG.get("active") and _SCAN_PROG.get("drive") == letter
+                        and _SCAN_PROG.get("phase") == "parallel"):
+                    _SCAN_PROG.update({"items_read": count, "at": time.time()})
+
+        callback = None if getattr(_PROG_QUIET, "on", False) else report_read
         started = time.perf_counter()
         try:
-            table = _parallel_table(root, eff_mb)
+            table = _parallel_table(root, eff_mb, on_progress=callback)
             elapsed = time.perf_counter() - started
             roots, rootfiles, total = _wiztree_raw_nodes(
                 root, table, depth_cap, eff_bytes,
