@@ -434,7 +434,7 @@ To add or modify Chinese game names: edit `config/game-names.json` directly; it 
 
 With standard permissions, Auto scans the system drive in parallel. It prefers WizTree if both engines have timings from the last 14 days on that drive with standard permissions and WizTree was over 10% faster. Other drives normally try WizTree first. Administrators can also use the built-in MFT reader on NTFS. The toolbar lets you select WizTree or MFT manually.
 
-The previous ranking is read-only while a scan runs. Changing depth reuses recent data when possible. Run a full scan to refresh it.
+During a parallel scan, the progress panel counts files and folders read so far. The previous ranking is read-only while a scan runs. Changing depth reuses recent data when possible. Run a full scan to refresh it.
 
 | | Method | Characteristics |
 |---|---|---|

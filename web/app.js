@@ -3190,9 +3190,11 @@ async function startFullScan(forceRescan = false) {
   let pollStopped = false, pollTimer = null;
   const poll = async () => {
     try {
-      paint(await apiJSON(`${API}/__oc__/progress`));
+      const progress = await apiJSON(`${API}/__oc__/progress`, { signal: ac.signal });
+      if (pollStopped || ac.signal.aborted || fsAbort !== ac) return;
+      if (progress?.drive === scanLetter) paint(progress);
     } catch (e) { /* 进度接口失败不影响扫描本身，忽略即可 */ }
-    if (!pollStopped) pollTimer = setTimeout(poll, 500);
+    if (!pollStopped && !ac.signal.aborted) pollTimer = setTimeout(poll, 500);
   };
   paint(null);
   poll();
