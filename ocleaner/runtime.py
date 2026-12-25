@@ -56,6 +56,13 @@ IS_WINDOWS = os.name == "nt"
 CREATE_NO_WINDOW = 0x08000000
 
 _CLEAN_LOCK = threading.Lock()
+_ACTIVE_SERVER = None
+
+
+def set_active_server(server) -> None:
+    """登记当前运行中的 HTTP 服务实例，供后台维护任务自动联动 ``server.busy``。"""
+    global _ACTIVE_SERVER
+    _ACTIVE_SERVER = server
 
 
 def _cfg_or_bundled(name: str) -> Path:
@@ -67,21 +74,22 @@ def _cfg_or_bundled(name: str) -> Path:
 @contextlib.contextmanager
 def try_op_lock(server=None):
     """统一并发互斥锁，同时兼容测试设置的 ``server.busy`` 标记。"""
+    srv = server if server is not None else _ACTIVE_SERVER
     acquired = _CLEAN_LOCK.acquire(blocking=False)
     if not acquired:
         yield False
         return
-    if server is not None and getattr(server, "busy", False):
+    if srv is not None and getattr(srv, "busy", False):
         _CLEAN_LOCK.release()
         yield False
         return
-    if server is not None:
-        server.busy = True
+    if srv is not None:
+        srv.busy = True
     try:
         yield True
     finally:
-        if server is not None:
-            server.busy = False
+        if srv is not None:
+            srv.busy = False
         _CLEAN_LOCK.release()
 
 

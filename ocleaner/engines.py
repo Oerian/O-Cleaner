@@ -166,6 +166,41 @@ def _wiz_ok() -> bool:
         return False
     return bool(wiztree_available().get("found"))
 
+_WIZ_VER_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _pid_alive(pid: int) -> bool:
+    """检查指定 PID 当前是否仍存活（用于清理遗留临时 CSV 时避免误删双开实例文件）。"""
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if not _core.IS_WINDOWS:
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        k32.GetExitCodeProcess.restype = ctypes.c_int
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
+        h = k32.OpenProcess(0x1000, 0, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ctypes.get_last_error() == 5  # ACCESS_DENIED 说明进程存活
+        try:
+            code = ctypes.c_ulong(0)
+            return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        return False
+
+
 def wiztree_status() -> dict:
     """给「新用户引导」用的完整状态：找到没有、是不是本目录自带、怎么装。"""
     wz = wiztree_available()
@@ -174,16 +209,29 @@ def wiztree_status() -> dict:
         os.path.normpath(str(_core.WIZTREE_PORTABLE_DIR)).lower())
     ver = ""
     if path:
+        ckey = None
         try:
-            out = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-Command",
-                 f"(Get-Item -LiteralPath '{_core._ps_sq(path)}')"
-                 ".VersionInfo.FileVersion"],
-                capture_output=True, timeout=20,
-                creationflags=_core.CREATE_NO_WINDOW if _core.IS_WINDOWS else 0)
-            ver = (out.stdout or b"").decode("utf-8", "replace").strip()
-        except Exception:
-            ver = ""
+            st0 = os.stat(path)
+            ckey = (path.lower(), int(st0.st_size), int(st0.st_mtime_ns))
+            if ckey in _WIZ_VER_CACHE:
+                ver = _WIZ_VER_CACHE[ckey]
+        except OSError:
+            ckey = None
+        if not ver and (ckey is None or ckey not in _WIZ_VER_CACHE):
+            try:
+                out = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-Command",
+                     f"(Get-Item -LiteralPath '{_core._ps_sq(path)}')"
+                     ".VersionInfo.FileVersion"],
+                    capture_output=True, timeout=20,
+                    creationflags=_core.CREATE_NO_WINDOW if _core.IS_WINDOWS else 0)
+                ver = (out.stdout or b"").decode("utf-8", "replace").strip()
+            except Exception:
+                ver = ""
+            if ckey is not None:
+                if len(_WIZ_VER_CACHE) > 32:
+                    _WIZ_VER_CACHE.clear()
+                _WIZ_VER_CACHE[ckey] = ver
     return {
         "found": bool(path),
         "path": path,
@@ -241,7 +289,10 @@ def acquire_wiztree(timeout: int = 300) -> dict:
             WIZTREE_PORTABLE_URL, headers={"User-Agent": _core.APP_UA})
         with _core._urlopen(req, timeout=timeout) as resp:
             ctype = str(resp.headers.get("Content-Type") or "")
-            raw = resp.read()
+            raw = resp.read(64 * 1024 * 1024 + 1)
+            if len(raw) > 64 * 1024 * 1024:
+                result["error"] = "下载体积超过 64 MB 上限，已中止"
+                return result
     except Exception as e:
         result["error"] = (f"下载失败：{type(e).__name__}: {e}。"
                            f"可手动下载 {WIZTREE_PORTABLE_URL} 后把内容解压到 "
@@ -258,43 +309,69 @@ def acquire_wiztree(timeout: int = 300) -> dict:
         result["error"] = f"下载体积异常偏小（{_core.human(len(raw))}），已中止"
         return result
 
+    import shutil as _sh
+    stage_dir = _core.WIZTREE_PORTABLE_DIR.with_name(
+        f".WizTree.stage-{os.getpid()}-{secrets.token_hex(4)}")
     try:
+        stage_dir.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-            names = zf.namelist()
-            # 防目录穿越：压缩包里的路径不能含 .. 或绝对路径
-            bad = [n for n in names
-                   if n.startswith(("/", "\\")) or ".." in n.replace("\\", "/").split("/")]
+            infos = zf.infolist()
+            names = [zi.filename for zi in infos]
+            # 防目录穿越、盘符路径与 ZIP 符号链接条目
+            bad = [zi.filename for zi in infos
+                   if zi.filename.startswith(("/", "\\"))
+                   or ":" in zi.filename
+                   or ".." in zi.filename.replace("\\", "/").split("/")
+                   or ((zi.external_attr >> 16) & 0o170000) == 0o120000]
             if bad:
                 result["error"] = f"压缩包内含可疑路径，已中止：{bad[:3]}"
                 return result
-            zf.extractall(str(_core.WIZTREE_PORTABLE_DIR))
-        result["log"].append(f"解压 {len(names)} 个文件到 "
-                             f"{_core.WIZTREE_PORTABLE_DIR}")
+            zf.extractall(str(stage_dir))
+        exe_stage = None
+        for cand_name in ("WizTree64.exe", "WizTree.exe"):
+            cp = stage_dir / cand_name
+            if cp.is_file():
+                exe_stage = str(cp)
+                break
+        if not exe_stage:
+            result["error"] = f"解压完成但没找到 WizTree64.exe，已中止且未覆盖原目录"
+            return result
+        sig, subj = _core._authenticode_info(exe_stage)
+        if sig != "Valid" or "antibody software" not in subj.lower():
+            result["error"] = (f"解压出的 WizTree64.exe 数字签名校验未通过"
+                               f"（Authenticode 状态：{sig}），已清理下载文件并中止。"
+                               f"请从官方地址重新下载后重试")
+            return result
+        # 验签通过后再切换至目标便携目录
+        bak_dir = _core.WIZTREE_PORTABLE_DIR.with_name(
+            f".WizTree.bak-{os.getpid()}-{secrets.token_hex(4)}")
+        had_old = _core.WIZTREE_PORTABLE_DIR.exists()
+        if had_old:
+            os.rename(str(_core.WIZTREE_PORTABLE_DIR), str(bak_dir))
+        try:
+            os.rename(str(stage_dir), str(_core.WIZTREE_PORTABLE_DIR))
+        except OSError:
+            if had_old and bak_dir.exists() and not _core.WIZTREE_PORTABLE_DIR.exists():
+                os.rename(str(bak_dir), str(_core.WIZTREE_PORTABLE_DIR))
+            raise
+        if had_old and bak_dir.exists():
+            _sh.rmtree(str(bak_dir), ignore_errors=True)
+        result["log"].append(f"解压 {len(names)} 个文件到 {_core.WIZTREE_PORTABLE_DIR}")
     except Exception as e:
         result["error"] = f"解压失败：{type(e).__name__}: {e}"
         return result
+    finally:
+        if stage_dir.exists():
+            _sh.rmtree(str(stage_dir), ignore_errors=True)
 
     # 解压后重新探测（find_wiztree 会优先看这个便携目录）
     global _WIZ_CACHE
     _WIZ_CACHE = None
+    _WIZ_VER_CACHE.clear()
     st = wiztree_status()
     if not st["found"]:
         result["error"] = (f"解压完成但没找到 WizTree64.exe，"
                            f"请检查 {_core.WIZTREE_PORTABLE_DIR} 的内容")
-        return result
-    sig, subj = _core._authenticode_info(st["path"])
-    if sig != "Valid" or "antibody software" not in subj.lower():
-        # 验签不通过必须清理已解压的未签名二进制并作废缓存，
-        # 否则下次扫描会直接执行 portable/WizTree/ 里的可疑文件。
-        import shutil as _sh
-        try:
-            _sh.rmtree(str(_core.WIZTREE_PORTABLE_DIR), ignore_errors=True)
-        except OSError:
-            pass
-        _WIZ_CACHE = None
-        result["error"] = (f"解压出的 WizTree64.exe 数字签名校验未通过"
-                           f"（Authenticode 状态：{sig}），已清理下载文件并中止。"
-                           f"请从官方地址重新下载后重试")
         return result
     result["log"].append("WizTree64.exe 签名校验通过（Authenticode: Valid, Antibody Software）")
     result.update(ok=True, path=st["path"], version=st["version"])
@@ -324,10 +401,17 @@ def cleanup_stale_wiztree_exports() -> int:
     """
     n = 0
     try:
-        pat = re.compile(r"^oc-wiztree-[A-Z]-\d+(?:-[0-9a-f]+)?\.csv$", re.I)
+        pat = re.compile(r"^oc-wiztree-[A-Z]-(\d+)(?:-[0-9a-f]+)?\.csv$", re.I)
         for name in os.listdir(tempfile.gettempdir()):
-            if not pat.match(name):
+            m = pat.match(name)
+            if not m:
                 continue
+            try:
+                owner_pid = int(m.group(1))
+                if owner_pid != os.getpid() and _pid_alive(owner_pid):
+                    continue
+            except ValueError:
+                pass
             try:
                 os.remove(os.path.join(tempfile.gettempdir(), name))
                 n += 1
@@ -363,8 +447,10 @@ def _wiztree_export(drive: str, timeout: int = 300) -> tuple[str | None, str]:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout,
                            creationflags=_core.CREATE_NO_WINDOW if _core.IS_WINDOWS else 0)
     except subprocess.TimeoutExpired:
+        _wiztree_cleanup(csv_path)
         return None, f"WizTree 导出超时（{timeout} 秒）"
     except OSError as e:
+        _wiztree_cleanup(csv_path)
         return None, f"WizTree 启动失败：{e}"
     if not os.path.isfile(csv_path):
         err = (p.stderr or b"").decode("utf-8", "replace").strip()[:200]
@@ -390,8 +476,8 @@ def _wiztree_children(dirs: dict[str, int], path: str, limit: int = 60) -> list[
     return out[:limit]
 
 def _parallel_table(root: str, min_mb: int, on_progress=None) -> dict:
-    """普通权限下按顶层目录并行读取，跳过重解析点，不跨卷。"""
-    from concurrent.futures import ThreadPoolExecutor
+    """普通权限下按顶层目录并行读取，跳过目录重解析点与云占位文件，不跨卷。"""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
 
     floor = min_mb * 1024 * 1024
 
@@ -409,19 +495,19 @@ def _parallel_table(root: str, min_mb: int, on_progress=None) -> dict:
         dirs, files, exts = {}, {}, {}
         branches = []
         rows = skipped = 0
-        # None 标记目录的所有子项已处理。此时可以累加并释放小目录。
-        stack = [(top, None)]
+        # None 标记目录的所有子项已处理，直接携带 parent_key 避免反复 os.path.dirname。
+        stack = [(top, None, None)]
         while stack:
-            path, parent = stack.pop()
+            path, key_or_none, parent_key = stack.pop()
             if path is None:
-                key = parent
-                dirs[os.path.dirname(key)] += dirs[key]
+                key = key_or_none
+                dirs[parent_key] += dirs[key]
                 if dirs[key] < floor:
                     del dirs[key]
                 continue
             key = path.lower()
             if path != top:
-                stack.append((None, key))
+                stack.append((None, key, parent_key))
             size = 0
             try:
                 with os.scandir(path) as entries:
@@ -431,26 +517,32 @@ def _parallel_table(root: str, min_mb: int, on_progress=None) -> dict:
                         except OSError:
                             skipped += 1
                             continue
-                        if info.st_file_attributes & 0x400:
-                            skipped += 1
-                            continue
+                        attrs = getattr(info, "st_file_attributes", 0)
+                        is_dir_entry = bool(attrs & 0x10)
+                        if attrs & 0x400:
+                            # 跳过目录重解析点（Junction/Symlink）、文件符号链接与未落盘云占位文件；
+                            # 保留本地已同步的 OneDrive / WOF 压缩常规文件。
+                            rtag = getattr(info, "st_reparse_tag", 0)
+                            if is_dir_entry or rtag == 0xA000000C or (attrs & (0x1000 | 0x400000)):
+                                skipped += 1
+                                continue
                         rows += 1
                         if rows % 4096 == 0:
                             report(4096)
-                        if info.st_file_attributes & 0x10:
+                        if is_dir_entry:
                             if path == root:
                                 branches.append(item.path)
                             else:
-                                stack.append((item.path, None))
+                                stack.append((item.path, None, key))
                             continue
                         n = info.st_size
                         size += n
                         name = item.name
                         dot = name.rfind(".")
                         ext = name[dot + 1:dot + 17].lower() if dot >= 0 else ""
-                        stat = exts.setdefault(ext, [0, 0])
-                        stat[0] += n
-                        stat[1] += 1
+                        st_ext = exts.setdefault(ext, [0, 0])
+                        st_ext[0] += n
+                        st_ext[1] += 1
                         if n >= floor or path == root:
                             files.setdefault(key, []).append((name, n, item.path))
             except OSError:
@@ -459,12 +551,15 @@ def _parallel_table(root: str, min_mb: int, on_progress=None) -> dict:
                 skipped += 1
             dirs[key] = size
         report(rows % 4096)
-        return dirs, files, exts, rows, skipped, branches
+        return top, dirs, files, exts, rows, skipped, branches
 
-    dirs, files, exts, rows, skipped, branches = scan(root)
+    _top0, dirs, files, exts, rows, skipped, branches = scan(root)
+    root_low = root.lower()
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for child, (sizes, items, stats, count, missed, _) in zip(branches, pool.map(scan, branches)):
-            dirs[root.lower()] += sizes[child.lower()]
+        futs = [pool.submit(scan, br) for br in branches]
+        for fut in as_completed(futs):
+            child, sizes, items, stats, count, missed, _ = fut.result()
+            dirs[root_low] += sizes[child.lower()]
             dirs.update(sizes)
             files.update(items)
             rows += count
@@ -474,7 +569,7 @@ def _parallel_table(root: str, min_mb: int, on_progress=None) -> dict:
                 bucket[0] += size
                 bucket[1] += n
     return {"dirs": dirs, "files": files, "rows": rows, "ext": exts,
-            "file_floor_mb": min_mb, "skipped": skipped}
+            "file_floor_mb": min_mb, "dir_floor_mb": min_mb, "skipped": skipped}
 
 
 def _wiztree_parse(csv_path: str, on_progress=None,
@@ -685,6 +780,8 @@ def _mft_name_decode(raw) -> str:
     return raw.decode("utf-16-le", "replace") if raw else ""
 
 _MFT_K32_READY = False
+_MFT_K32_LOCK = threading.Lock()
+
 
 def _mft_k32():
     """kernel32 句柄函数签名只配一次 —— 64 位下 HANDLE 不设 argtypes/restype
@@ -692,23 +789,25 @@ def _mft_k32():
     global _MFT_K32_READY
     k32 = ctypes.windll.kernel32
     if not _MFT_K32_READY:
-        k32.CreateFileW.restype = ctypes.c_void_p
-        k32.CreateFileW.argtypes = [
-            ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p,
-            ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p]
-        k32.DeviceIoControl.argtypes = [
-            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong,
-            ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
-            ctypes.c_void_p]
-        k32.SetFilePointerEx.argtypes = [
-            ctypes.c_void_p, ctypes.c_longlong,
-            ctypes.POINTER(ctypes.c_longlong), ctypes.c_ulong]
-        k32.ReadFile.argtypes = [
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
-            ctypes.POINTER(ctypes.c_ulong), ctypes.c_void_p]
-        k32.CloseHandle.argtypes = [ctypes.c_void_p]
-        k32.CloseHandle.restype = ctypes.c_ulong
-        _MFT_K32_READY = True
+        with _MFT_K32_LOCK:
+            if not _MFT_K32_READY:
+                k32.CreateFileW.restype = ctypes.c_void_p
+                k32.CreateFileW.argtypes = [
+                    ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p,
+                    ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p]
+                k32.DeviceIoControl.argtypes = [
+                    ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong,
+                    ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                    ctypes.c_void_p]
+                k32.SetFilePointerEx.argtypes = [
+                    ctypes.c_void_p, ctypes.c_longlong,
+                    ctypes.POINTER(ctypes.c_longlong), ctypes.c_ulong]
+                k32.ReadFile.argtypes = [
+                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
+                    ctypes.POINTER(ctypes.c_ulong), ctypes.c_void_p]
+                k32.CloseHandle.argtypes = [ctypes.c_void_p]
+                k32.CloseHandle.restype = ctypes.c_ulong
+                _MFT_K32_READY = True
     return k32
 
 def _mft_open_volume(letter: str):
@@ -831,7 +930,8 @@ def _load_mft_fast():
 
 def _mft_build_table(letter: str, root: str, on_progress=None,
                      file_floor_mb: int | None = None,
-                     ext_stats: bool = False, with_mtime: bool = False):
+                     ext_stats: bool = False, with_mtime: bool = False,
+                     dir_floor_mb: int | None = None):
     """直读 $MFT 产出与 _wiztree_parse 同形的 table。
 
     返回 (table|None, info)；info 为 {"secs", "records"} 或失败原因字符串。
@@ -905,9 +1005,11 @@ def _mft_build_table(letter: str, root: str, on_progress=None,
             return None, "$MFT runlist 为空"
 
         est_records = max(1, mft_vdl // frs_size)
-        floor = _core.DISK_TREE_MIN_CHILD_MB * 1024 * 1024
+        d_floor_mb = (_core.DISK_TREE_MIN_CHILD_MB
+                      if dir_floor_mb is None else max(0, int(dir_floor_mb)))
+        floor = d_floor_mb * 1024 * 1024
         # 文件名字保留门槛：目录树关心的是「达到目录门槛的文件」，
-        # 大文件排行要更低的地板（10 MB 级）。目录门槛始终不变。
+        # 大文件排行要更低的地板（10 MB 级）。
         f_floor = (_core.DISK_TREE_MIN_CHILD_MB
                    if file_floor_mb is None else file_floor_mb) * 1024 * 1024
         t0 = time.time()
@@ -1106,7 +1208,7 @@ def _mft_build_table(letter: str, root: str, on_progress=None,
         if c_ext_tbl is not None:
             for slot in c_ext_tbl:
                 if slot.count:
-                    ext = bytes(slot.key[:slot.len]).decode("utf-16-le")
+                    ext = bytes(slot.key[:slot.len]).decode("utf-16-le", "replace")
                     cur = exts.get(ext)
                     if cur is None:
                         exts[ext] = [slot.bytes, slot.count]
@@ -1141,7 +1243,8 @@ def _mft_build_table(letter: str, root: str, on_progress=None,
             if with_mtime and frn in file_mtime:
                 mtimes[full] = _core._ft_to_iso(file_mtime[frn])
         table_out = {"dirs": dirs_out, "files": files_out, "rows": records,
-                     "ext": exts, "file_floor_mb": f_floor // (1024 * 1024)}
+                     "ext": exts, "file_floor_mb": f_floor // (1024 * 1024),
+                     "dir_floor_mb": d_floor_mb}
         if with_mtime:
             table_out["mtimes"] = mtimes
         secs = round(time.time() - t0, 2)

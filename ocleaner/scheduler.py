@@ -24,9 +24,11 @@ DEFAULT_SCHEDULE = {
 }
 
 
-def schedule_state() -> dict:
+def schedule_state(with_summary: bool = True) -> dict:
     s = dict(DEFAULT_SCHEDULE)
-    s.update(_core._load_json(_core.SCHEDULE_PATH, {}, use_cache=False) or {})
+    s.update(_core._load_json(_core.SCHEDULE_PATH, {}, use_cache=not with_summary) or {})
+    if not with_summary:
+        return s
     # 定时任务执行摘要（#37）：从清理历史里找最近一次定时条目，给启动
     # 横幅用 —— 后台跑完用户无感知，下次打开界面要能看到「它干了什么」。
     try:
@@ -103,7 +105,7 @@ def _scheduler_loop() -> None:
     while True:
         time.sleep(30)
         try:
-            s = schedule_state()
+            s = schedule_state(with_summary=False)
             if s.get("enabled"):
                 nxt = float(s.get("next_run") or 0)
                 if nxt and time.time() >= nxt:
@@ -117,13 +119,13 @@ def _scheduler_loop() -> None:
 
 
 def _run_scheduled(s: dict) -> None:
-    if not _core._CLEAN_LOCK.acquire(blocking=False):
-        return
-    try:
+    with _core.try_op_lock() as locked:
+        if not locked:
+            return
         with _core._cross_process_lock("schedule", timeout=0) as acquired:
             if not acquired:
                 return
-            cur0 = schedule_state()
+            cur0 = schedule_state(with_summary=False)
             if not cur0.get("enabled"):
                 return
             nxt0 = float(cur0.get("next_run") or 0)
@@ -160,9 +162,12 @@ def _run_scheduled(s: dict) -> None:
                     entry["failed"] += r["failed"]
             finally:
                 entry["freed_h"] = _core.human(entry["freed"])
-                _core.append_history(entry)
+                try:
+                    _core.append_history(entry)
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
                 with _core._lock:
-                    cur = schedule_state()
+                    cur = schedule_state(with_summary=False)
                     cur.pop("last_summary", None)
                     now = time.time()
                     hrs = _schedule_run_interval(cur)
@@ -170,8 +175,6 @@ def _run_scheduled(s: dict) -> None:
                     cur["last_run"] = now
                     cur["next_run"] = (now + hrs * 3600) if cur.get("enabled") else 0
                     _core._atomic_write(_core.SCHEDULE_PATH, cur)
-    finally:
-        _core._CLEAN_LOCK.release()
 
 
 def _error_result(t: dict, drive: str | None, exc: Exception) -> dict:

@@ -323,8 +323,13 @@ def elevate_relaunch() -> dict:
     # 就退回 python.exe —— 此时窗口交给 SW_HIDE 压掉，两条路都不弹窗。
     target = Path(sys.executable).with_name("pythonw.exe")
     exe = str(target) if target.is_file() else sys.executable
-    rc = ctypes.windll.shell32.ShellExecuteW(
-        None, "runas", exe, f'"{script}"{port_arg}', str(BASE_DIR), 0)  # 0 = SW_HIDE
+    sh32 = ctypes.WinDLL("shell32", use_last_error=True)
+    sh32.ShellExecuteW.argtypes = [
+        ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
+        ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int]
+    sh32.ShellExecuteW.restype = ctypes.c_void_p
+    rc = int(sh32.ShellExecuteW(
+        None, "runas", exe, f'"{script}"{port_arg}', str(BASE_DIR), 0) or 0)  # 0 = SW_HIDE
     if rc <= 32:
         return {"ok": False,
                 "error": f"提权未完成（UAC 被取消或失败，代码 {rc}）"}
@@ -453,57 +458,55 @@ def sys_slim_run(action: str) -> dict:
         return {"ok": False, "error": "仅支持 Windows"}
     if not is_admin():
         return {"ok": False, "error": "需要管理员权限，请先点击顶部「一键提权重启」"}
-    if not _CLEAN_LOCK.acquire(blocking=False):
-        return {"ok": False, "error": "已有清理或维护任务在执行，请等待完成"}
-
-    try:
-        sys_drv = (os.environ.get("SystemDrive") or "C:").rstrip("\\/")
-        drv_letter = sys_drv.rstrip(":").upper() or "C"
-        hiber_p = Path(sys_drv + "\\hiberfil.sys")
-        before_sz = 0
-        free_before = 0
+    with try_op_lock() as locked:
+        if not locked:
+            return {"ok": False, "error": "已有清理或维护任务在执行，请等待完成"}
         try:
-            free_before = shutil.disk_usage(sys_drv + "\\").free
-        except OSError:
-            pass
-        if act == "hiber_off":
+            sys_drv = (os.environ.get("SystemDrive") or "C:").rstrip("\\/")
+            drv_letter = sys_drv.rstrip(":").upper() or "C"
+            hiber_p = Path(sys_drv + "\\hiberfil.sys")
+            before_sz = 0
+            free_before = 0
             try:
-                if hiber_p.exists():
-                    before_sz = hiber_p.stat().st_size
+                free_before = shutil.disk_usage(sys_drv + "\\").free
             except OSError:
                 pass
+            if act == "hiber_off":
+                try:
+                    if hiber_p.exists():
+                        before_sz = hiber_p.stat().st_size
+                except OSError:
+                    pass
 
-        cmd, tmo = cmds[act]
-        # 剔除继承的 PowerShell 7 PSModulePath，避免 PS 5.1 DeliveryOptimization 模块加载失败
-        clean_env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             env=clean_env, creationflags=CREATE_NO_WINDOW)
-        try:
-            raw_out, raw_err = p.communicate(timeout=tmo)
-        except subprocess.TimeoutExpired:
-            _kill_ps_tree(p)
-            return {"ok": False, "action": act, "error": f"执行超时（>{tmo} 秒）"}
-        out_s = _decode_win_output(raw_out or b"")
-        err_s = _decode_win_output(raw_err or b"")
-        out = "\n".join(x for x in (out_s, err_s) if x).strip()
-        if p.returncode != 0:
-            return {"ok": False, "action": act,
-                    "error": out[:300] or f"命令退出码 {p.returncode}"}
-        freed = 0
-        if act == "hiber_off" and before_sz > 0 and not hiber_p.exists():
-            freed = before_sz
-        elif act in ("dism_cleanup", "do_cache", "hiber_off") and free_before > 0:
+            cmd, tmo = cmds[act]
+            # 剔除继承的 PowerShell 7 PSModulePath，避免 PS 5.1 DeliveryOptimization 模块加载失败
+            clean_env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env=clean_env, creationflags=CREATE_NO_WINDOW)
             try:
-                freed = max(0, shutil.disk_usage(sys_drv + "\\").free - free_before)
-            except OSError:
-                pass
-        return {"ok": True, "action": act, "drive": drv_letter, "freed": freed,
-                "freed_h": human(freed) if freed else "",
-                "output": out[:400]}
-    except OSError as exc:
-        return {"ok": False, "action": act, "error": str(exc)}
-    finally:
-        _CLEAN_LOCK.release()
+                raw_out, raw_err = p.communicate(timeout=tmo)
+            except subprocess.TimeoutExpired:
+                _kill_ps_tree(p)
+                return {"ok": False, "action": act, "error": f"执行超时（>{tmo} 秒）"}
+            out_s = _decode_win_output(raw_out or b"")
+            err_s = _decode_win_output(raw_err or b"")
+            out = "\n".join(x for x in (out_s, err_s) if x).strip()
+            if p.returncode != 0:
+                return {"ok": False, "action": act,
+                        "error": out[:300] or f"命令退出码 {p.returncode}"}
+            freed = 0
+            if act == "hiber_off" and before_sz > 0 and not hiber_p.exists():
+                freed = before_sz
+            elif act in ("dism_cleanup", "do_cache", "hiber_off") and free_before > 0:
+                try:
+                    freed = max(0, shutil.disk_usage(sys_drv + "\\").free - free_before)
+                except OSError:
+                    pass
+            return {"ok": True, "action": act, "drive": drv_letter, "freed": freed,
+                    "freed_h": human(freed) if freed else "",
+                    "output": out[:400]}
+        except OSError as exc:
+            return {"ok": False, "action": act, "error": str(exc)}
 
 
 def data_dir_writable() -> bool:
@@ -595,6 +598,13 @@ def _kill_ps_tree(p) -> None:
         p.communicate(timeout=5)
     except Exception:
         pass
+    finally:
+        for stream in (p.stdout, p.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
 
 
 def _ps_sq(s: str) -> str:
@@ -624,7 +634,10 @@ def run_ps(script: str, timeout: int = 300,
                     "stderr": subprocess.PIPE}
     if IS_WINDOWS:
         kwargs["creationflags"] = CREATE_NO_WINDOW
-    p = subprocess.Popen(cmd, **kwargs)
+    try:
+        p = subprocess.Popen(cmd, **kwargs)
+    except OSError as exc:
+        return {"error": f"PowerShell 启动失败：{exc}"}
     try:
         raw_out, raw_err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -1038,19 +1051,24 @@ def _is_hidden_sys(name: str, path: str = "", attrs: int | None = None) -> bool:
 #     界面画成流动条纹 + 显示当前阶段文案，不伪造百分比。
 _SCAN_PROG: dict = {"active": False}
 _PROG_LOCK = threading.Lock()
+_PROG_SEQ = 0
 
 
 _PROG_QUIET = threading.local()
 
 
 def prog_start(drive: str) -> None:
+    global _PROG_SEQ
     if getattr(_PROG_QUIET, "on", False):
         return
     with _PROG_LOCK:
+        _PROG_SEQ += 1
+        _PROG_QUIET.token = _PROG_SEQ
         _SCAN_PROG.clear()
         _SCAN_PROG.update({"active": True, "drive": drive, "phase": "prepare",
                            "text": "正在检查磁盘与配置", "pct": 2.0,
-                           "indeterminate": False, "t0": time.time()})
+                           "indeterminate": False, "t0": time.time(),
+                           "token": _PROG_SEQ})
 
 
 def prog_set(phase: str, text: str, pct: float,
@@ -1058,8 +1076,11 @@ def prog_set(phase: str, text: str, pct: float,
     """更新当前阶段。pct 是**整体**进度（0-100），不是阶段内进度。"""
     if getattr(_PROG_QUIET, "on", False):
         return
+    my_tok = getattr(_PROG_QUIET, "token", None)
     with _PROG_LOCK:
         if not _SCAN_PROG.get("active"):
+            return
+        if my_tok is not None and _SCAN_PROG.get("token") not in (None, my_tok):
             return
         _SCAN_PROG.update({"phase": phase, "text": text,
                            "pct": max(0.0, min(100.0, float(pct))),
@@ -1070,7 +1091,10 @@ def prog_set(phase: str, text: str, pct: float,
 def prog_done(ok: bool, text: str = "") -> None:
     if getattr(_PROG_QUIET, "on", False):
         return
+    my_tok = getattr(_PROG_QUIET, "token", None)
     with _PROG_LOCK:
+        if my_tok is not None and _SCAN_PROG.get("token") not in (None, my_tok):
+            return
         _SCAN_PROG.update({"active": False, "phase": "done" if ok else "error",
                            "text": text or ("扫描完成" if ok else "扫描失败"),
                            "pct": 100.0 if ok else _SCAN_PROG.get("pct", 0.0),
@@ -1154,8 +1178,10 @@ def scan_disk_overview(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
     prev_q = getattr(_PROG_QUIET, "on", False)
     try:
         cached = _OVERVIEW_RESULTS.get(letter)
+        pref_now = _eng_pref()
         if (waiting and not force and cached and cached.get("min_child_mb") == eff_mb
-                and cached.get("max_depth") == max_depth):
+                and cached.get("max_depth") == max_depth
+                and (pref_now == "auto" or cached.get("engine") == pref_now)):
             return cached
         _OVERVIEW_RESULTS.pop(letter, None)
         _PROG_QUIET.on = bool(quiet)
@@ -1187,36 +1213,28 @@ _ENG_PREFS = ("auto", "wiztree", "mft")
 
 def _eng_speeds_load() -> None:
     global _ENGINE_SPEEDS
-    try:
-        _ENGINE_SPEEDS = json.loads(
-            _ENGINE_SPEED_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        _ENGINE_SPEEDS = {}
-    # 跨设备优化：整文件夹拷到另一台电脑时，耗时实测值随文件一起过来，
-    # 但那是旧机器的磁盘速度 —— 「自动」可能据此选中较慢的引擎，且要等
-    # 14 天后台校准才纠正。落盘时记下计算机名（platform.node()，只存在
-    # 本机不出网），发现与记录不一致（含旧版本文件没有 _host 字段）就
-    # 清空各盘实测值（保留用户 _pref），让两引擎从缺省顺序重新开始并
-    # 立即触发后台校准。同机重启则原样保留。
-    try:
-        host = platform.node()
-    except Exception:
-        host = ""
-    if (host and _ENGINE_SPEEDS.get("_host") != host) or _ENGINE_SPEEDS.get("_timing") != 2:
-        keep: dict = {}
-        p = _ENGINE_SPEEDS.get("_pref")
-        if p in _ENG_PREFS:
-            keep["_pref"] = p
-        keep["_host"] = host
-        keep["_timing"] = 2
-        _ENGINE_SPEEDS = keep
+    with _lock:
         try:
-            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-            _ENGINE_SPEED_FILE.write_text(
-                json.dumps(_ENGINE_SPEEDS, ensure_ascii=False),
-                encoding="utf-8")
-        except OSError:
-            pass
+            loaded = json.loads(_ENGINE_SPEED_FILE.read_text(encoding="utf-8"))
+            _ENGINE_SPEEDS = loaded if isinstance(loaded, dict) else {}
+        except Exception:
+            _ENGINE_SPEEDS = {}
+        try:
+            host = platform.node()
+        except Exception:
+            host = ""
+        if (host and _ENGINE_SPEEDS.get("_host") != host) or _ENGINE_SPEEDS.get("_timing") != 2:
+            keep: dict = {}
+            p = _ENGINE_SPEEDS.get("_pref")
+            if p in _ENG_PREFS:
+                keep["_pref"] = p
+            keep["_host"] = host
+            keep["_timing"] = 2
+            _ENGINE_SPEEDS = keep
+            try:
+                _atomic_write(_ENGINE_SPEED_FILE, dict(_ENGINE_SPEEDS))
+            except OSError:
+                pass
 
 
 def _eng_speed_record(letter: str, engine: str, secs: float) -> None:
@@ -1227,21 +1245,22 @@ def _eng_speed_record(letter: str, engine: str, secs: float) -> None:
         return
     if not letter or engine not in ("mft", "wiztree", "parallel", "wiztree_user") or secs <= 0:
         return
-    m = _ENGINE_SPEEDS.setdefault(letter, {})
-    m[engine] = round(secs, 2)
-    m["at"] = m[engine + "_at"] = time.time()
-    _ENGINE_SPEEDS["_host"] = platform.node()
-    try:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        _ENGINE_SPEED_FILE.write_text(
-            json.dumps(_ENGINE_SPEEDS, ensure_ascii=False), encoding="utf-8")
-    except OSError:
-        pass
+    with _lock:
+        m = _ENGINE_SPEEDS.setdefault(letter, {})
+        m[engine] = round(secs, 2)
+        m["at"] = m[engine + "_at"] = time.time()
+        _ENGINE_SPEEDS["_host"] = platform.node()
+        _ENGINE_SPEEDS["_timing"] = 2
+        try:
+            _atomic_write(_ENGINE_SPEED_FILE, dict(_ENGINE_SPEEDS))
+        except OSError:
+            pass
 
 
 def _eng_pref() -> str:
     """用户引擎偏好；缺省/非法值一律 auto（谁快用谁，缺省 WizTree 在先）。"""
-    p = _ENGINE_SPEEDS.get("_pref")
+    with _lock:
+        p = _ENGINE_SPEEDS.get("_pref")
     return p if p in _ENG_PREFS else "auto"
 
 
@@ -1250,13 +1269,15 @@ def _eng_set_pref(p: str) -> str:
     p = str(p or "").strip().lower()
     if p not in _ENG_PREFS:
         raise ValueError(f"未知引擎偏好：{p!r}（可选 auto / wiztree / mft）")
-    _ENGINE_SPEEDS["_pref"] = p
-    try:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        _ENGINE_SPEED_FILE.write_text(
-            json.dumps(_ENGINE_SPEEDS, ensure_ascii=False), encoding="utf-8")
-    except OSError:
-        pass
+    with _lock:
+        _ENGINE_SPEEDS["_pref"] = p
+        _ENGINE_SPEEDS["_timing"] = 2
+        if not _ENGINE_SPEEDS.get("_host"):
+            _ENGINE_SPEEDS["_host"] = platform.node()
+        try:
+            _atomic_write(_ENGINE_SPEED_FILE, dict(_ENGINE_SPEEDS))
+        except OSError:
+            pass
     return p
 
 
@@ -1388,8 +1409,11 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
         if cached_wiz and time.time() - cached_wiz.get("at", 0) <= 120:
             ctbl = cached_wiz.get("table") or {}
             c_floor = ctbl.get("file_floor_mb")
+            c_dir_floor = ctbl.get("dir_floor_mb", c_floor)
             c_eng = cached_wiz.get("engine") or "wiztree"
-            if c_floor is not None and c_floor <= eff_mb and (pref == "auto" or pref == c_eng):
+            if (c_floor is not None and c_floor <= eff_mb
+                    and c_dir_floor is not None and c_dir_floor <= eff_mb
+                    and (pref == "auto" or pref == c_eng)):
                 table = ctbl
                 engine = c_eng
                 roots, rootfiles, total = _wiztree_raw_nodes(
@@ -1459,6 +1483,7 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
         mft_tbl, mft_info = _mft_build_table(
             letter, root, ext_stats=True,
             file_floor_mb=eff_mb,
+            dir_floor_mb=eff_mb,
             on_progress=lambda frac: prog_set(
                 "mft", f"正在直读 {letter}: 盘的 MFT（MFT 引擎，"
                        f"{int(frac * 100)}%）", 8 + 62 * frac))
@@ -1572,7 +1597,7 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
         stop = threading.Event()
         watcher = threading.Thread(target=_watch_walk_progress,
                                    args=(prog_file, stop, 10.0, 72.0), daemon=True)
-        if prog_file:
+        if prog_file and not getattr(_PROG_QUIET, "on", False):
             watcher.start()
         try:
             r = run_ps(script, timeout=1800)
@@ -1878,8 +1903,9 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
     # has_children 表示已经在树里有子节点；此外还有「子项未入树但目录确实可展开」的情况。
     # 有 WizTree 时可以直接查内存表，比只靠树里有没有子节点更准：
     # 被体积门槛挡在树外的目录（<50 MB）照样应该允许点开看。
-    wiz_dirs = _wiz_table(letter).get("dirs") \
-        if engine in ("wiztree", "mft", "parallel") else None
+    wiz_tbl = _wiz_table(letter) if engine in ("wiztree", "mft", "parallel") else None
+    wiz_dirs = wiz_tbl.get("dirs") if wiz_tbl else None
+    dir_idx = _dir_children_index(wiz_tbl) if wiz_tbl and wiz_dirs is not None else None
     prog_set("finish", "正在整理可下钻信息", 96)
     parent_keys = {n["parent"] for n in nodes}
     for n in nodes:
@@ -1889,8 +1915,9 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
             continue
         if n.get("has_children") or key in parent_keys:
             n["can_drill"] = True
-        elif wiz_dirs is not None:
-            n["can_drill"] = bool(_wiztree_children(wiz_dirs, n["path"], 1))
+        elif dir_idx is not None:
+            k0, _pre0, _d0 = _wiztree_direct_prefix(n["path"])
+            n["can_drill"] = bool(dir_idx.get(k0))
         else:
             # 无 WizTree：退化为一次性 scandir 探测，让深层下钻在无加速环境也可用
             n["can_drill"] = _dir_has_any_child(n["path"])
@@ -1935,6 +1962,27 @@ def _scan_overview_impl(drive: str, max_depth: int = DISK_TREE_MAX_DEPTH,
     }
 
 
+def _dir_children_index(table: dict) -> dict[str, list[tuple[str, int]]]:
+    """惰性构建按父目录归一化路径分桶的子目录索引，使 can_drill 与 list_subdirs 降为 O(1)。"""
+    idx = table.get("_dir_children")
+    if idx is not None:
+        return idx
+    dirs = table.get("dirs") or {}
+    built: dict[str, list[tuple[str, int]]] = {}
+    for p, sz in dirs.items():
+        if not p or len(p) <= 3:
+            continue
+        par = os.path.dirname(p.rstrip("\\")).lower()
+        if len(par) == 2 and par[1] == ":":
+            par += "\\"
+        if par != p:
+            built.setdefault(par, []).append((p, sz))
+    for lst in built.values():
+        lst.sort(key=lambda x: -x[1])
+    table["_dir_children"] = built
+    return built
+
+
 def list_subdirs(drive: str, path: str, limit: int = 80) -> dict:
     """列出任意目录的直接子目录（含体积），用于「大清理项逐层拆分子项」。
 
@@ -1958,12 +2006,13 @@ def list_subdirs(drive: str, path: str, limit: int = 80) -> dict:
     cached = _WIZ_DIRS.get(letter)
     if cached and cached.get("table"):
         table = cached["table"]
-        children = _wiztree_children(table["dirs"], p, limit)
+        key, _pre, _depth = _wiztree_direct_prefix(p)
+        dir_idx = _dir_children_index(table)
+        bucket = dir_idx.get(key) or []
+        children = [{"path": q, "name": q.rstrip("\\").split("\\")[-1],
+                     "size": sz, "type": "dir"} for q, sz in bucket[:limit]]
         # 该层真实子项总数（目录 + 直接文件）：前端要如实告知「只列出了前 N 个」
-        key, pre, depth = _wiztree_direct_prefix(p)
-        total = sum(1 for q in table["dirs"]
-                    if q != key and q.startswith(pre) and q.count("\\") == depth)
-        total += len(table["files"].get(key) or ())
+        total = len(bucket) + len(table["files"].get(key) or ())
         for c in children:
             cp = os.path.normpath(c["path"])
             try:
@@ -2191,6 +2240,25 @@ def load_convert() -> dict:
     return _load_json(p, {"display": {}, "units": []})
 
 
+_FT_RO_CACHE: dict = {"key": None, "data": None}
+
+
+def _load_filetypes_ro() -> dict:
+    """内部只读热路径（identify 每次节点调用）：按 mtime 缓存避免反复 deepcopy。"""
+    p = FILETYPES_PATH
+    try:
+        st = p.stat()
+        key = (str(p), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {"folder_rules": [], "file_rules": []}
+    if _FT_RO_CACHE["key"] == key and _FT_RO_CACHE["data"] is not None:
+        return _FT_RO_CACHE["data"]
+    data = _load_json(p, {"folder_rules": [], "file_rules": []})
+    _FT_RO_CACHE["key"] = key
+    _FT_RO_CACHE["data"] = data
+    return data
+
+
 def load_filetypes() -> dict:
     return _load_json(FILETYPES_PATH, {"folder_rules": [], "file_rules": []})
 
@@ -2216,6 +2284,8 @@ def apply_lang_payload(obj, lang: str):
     """
     if str(lang or "").lower() != "en":
         return obj
+    import copy as _copy
+    obj = _copy.deepcopy(obj)
     kb = load_kb_en()
     rules = kb.get("rules") if isinstance(kb.get("rules"), dict) else {}
     labels = kb.get("confidence_labels") if isinstance(kb.get("confidence_labels"), dict) else {}
@@ -2539,14 +2609,14 @@ def _identify_builtin(name: str, path: str, kind: str) -> dict:
     两路证据独立算分：路径不得压过扩展名，否则安装包会被
     所在目录的「下载目录」规则吞掉分类。
     """
-    kb = load_filetypes()
+    kb = _load_filetypes_ro()
     is_dir = (kind == "dir")
     ext = os.path.splitext(name)[1].lower()
-    folder_rules = list(kb.get("folder_rules", []))
-    file_rules = list(kb.get("file_rules", []))
+    folder_rules = kb.get("folder_rules") or ()
+    file_rules = kb.get("file_rules") or ()
     # 文件也要考虑目录规则 —— 「文件所在的目录」往往是唯一线索
     # （例如 .ollama\\models\\blobs\\sha256-xxx 只有靠目录规则才能解释）
-    rules = folder_rules if is_dir else (folder_rules + file_rules)
+    rules = folder_rules if is_dir else (*folder_rules, *file_rules)
 
     ancestors = []
     _d = os.path.dirname(path.rstrip("\\/")) if path else ""
@@ -2850,15 +2920,29 @@ def analyze_dir_partition(path: str) -> dict:
 
     # 体积必须把「目录」也量进去 —— 只算直接文件会严重低报
     # （实测这种目录有上百 GB，但直接文件只有几 GB，其余都在子目录里）
-    need_size = [c["path"] for c in cleanable] + [k["path"] for k in keep
-                                                  if k["type"] == "dir"]
-    if need_size:
-        # P2-4：进程内测量（免临时清单文件 + PS 冷启动）。临时清单文件
-        # 方案曾在带安全删除钩子的宿主环境里耗尽删除配额、钩子抛
-        # SystemExit 打断请求（实测复现过）—— 现已无任何落盘。
+    need_items = [c for c in cleanable if c["type"] == "dir"] + [
+        k for k in keep if k["type"] == "dir"]
+    if need_items:
+        # P2-4：优先查当前盘内存表（O(1)），未命中时按最近修改优先、带时间预算进程内测量，
+        # 避免大量空临时目录占满固定前 80 名配额导致所有子目录显示 0 B。
         sizes = {}
-        for _p in need_size[:80]:
-            sizes[os.path.normpath(_p).lower()] = _py_tree_size(_p)
+        drv_ltr = os.path.splitdrive(os.path.abspath(path))[0].rstrip(":").upper()
+        tbl_dirs = ((_WIZ_DIRS.get(drv_ltr) or {}).get("table") or {}).get("dirs") or {}
+        missing_dirs = []
+        for item in need_items:
+            k_low = os.path.normpath(item["path"]).lower()
+            if k_low in tbl_dirs:
+                sizes[k_low] = int(tbl_dirs[k_low] or 0)
+            else:
+                missing_dirs.append(item)
+        if missing_dirs:
+            missing_dirs.sort(key=lambda x: str(x.get("modified") or ""), reverse=True)
+            deadline = time.monotonic() + 2.5
+            for idx_m, item in enumerate(missing_dirs):
+                if idx_m >= 400 or (idx_m >= 80 and time.monotonic() >= deadline):
+                    break
+                k_low = os.path.normpath(item["path"]).lower()
+                sizes[k_low] = _py_tree_size(item["path"])
         for x in cleanable + keep:
             if x["type"] == "dir":
                 x["size"] = sizes.get(os.path.normpath(x["path"]).lower(), 0)
@@ -4012,6 +4096,8 @@ def pack_validate(data) -> tuple[bool, str]:
     pid = str(data.get("id") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9._-]{2,64}", pid):
         return False, "id 只能由字母、数字、点、下划线、连字符组成（2~64 字符）"
+    if ".." in pid or pid.lower() == "index" or pid.split(".")[0].lower() in RESERVED_DEVICE_NAMES:
+        return False, f"id 不可使用保留名称或连续点：{pid}"
     if not str(data.get("name") or "").strip():
         return False, "缺少 name"
     ents = data.get("entries")
@@ -4056,13 +4142,20 @@ def pack_score(rec: dict, name: str, path: str):
     """
     any_t, all_t = rec.get("any") or [], rec.get("all") or []
 
-    def one(tok: str):
+    def one(tok):
         ends = []
         path_end = 0
         for subj, is_path in ((path, True), (name, False)):
             if not subj:
                 continue
-            if tok.startswith("re:"):
+            if isinstance(tok, tuple):
+                # 预编译正则：(compiled_pattern, token_len)
+                m = tok[0].search(subj)
+                if m:
+                    ends.append(m.end())
+                    if is_path:
+                        path_end = max(path_end, m.end())
+            elif tok.startswith("re:"):
                 try:
                     m = re.search(tok[3:], subj)
                 except re.error:
@@ -4080,8 +4173,9 @@ def pack_score(rec: dict, name: str, path: str):
                         path_end = max(path_end, e)
         if not ends:
             return None
+        tlen = tok[1] if isinstance(tok, tuple) else len(tok)
         # 第三项是「在完整路径里的结束位置」，用来判断命中是不是落在节点本身
-        return (max(ends), len(tok), path_end)
+        return (max(ends), tlen, path_end)
 
     best = None
     if all_t:
@@ -4108,10 +4202,18 @@ def load_packs(use_cache: bool = True) -> dict:
     用户包损坏时同样参与覆盖：界面如实显示错误行，删掉用户目录里那份即可
     回退内置版本。
     """
+    try:
+        ps_st = PACKS_STATE_PATH.stat()
+        st_sig = (str(PACKS_STATE_PATH), ps_st.st_mtime_ns, ps_st.st_size)
+    except OSError:
+        st_sig = (str(PACKS_STATE_PATH), 0, 0)
+    if use_cache and _PACKS_CACHE.get("st_sig") == st_sig and _PACKS_CACHE["data"]:
+        return _PACKS_CACHE["data"]
     state = load_packs_state()
     key = json.dumps({k: state.get(k) for k in ("disabled",)},
                      sort_keys=True, ensure_ascii=False)
     if use_cache and _PACKS_CACHE["key"] == key and _PACKS_CACHE["data"]:
+        _PACKS_CACHE["st_sig"] = st_sig
         return _PACKS_CACHE["data"]
     disabled = {str(x) for x in (state.get("disabled") or [])}
     packs: list[dict] = []
@@ -4152,12 +4254,25 @@ def load_packs(use_cache: bool = True) -> dict:
             out.append(meta)
             if err or pid in disabled:
                 continue
+            def _compile_toks(toks: list[str]):
+                res = []
+                for tk in toks:
+                    if tk.startswith("re:"):
+                        try:
+                            res.append((re.compile(tk[3:]), len(tk)))
+                        except re.error:
+                            continue
+                    else:
+                        res.append(tk)
+                return res
+
             for e in (data.get("entries") or []):
                 any_t, all_t = _pack_tokens(e)
                 if not (any_t or all_t):
                     continue
                 entries.append({"entry": e, "pack": pid,
-                                "any": any_t, "all": all_t})
+                                "any": _compile_toks(any_t),
+                                "all": _compile_toks(all_t)})
 
     # 先收集用户包 id（含损坏包，按文件名兜底），供内置侧跳过同 id 包
     user_ids: set[str] = set()
@@ -4173,7 +4288,7 @@ def load_packs(use_cache: bool = True) -> dict:
     _collect(PACKS_DIR, "builtin", packs, skip_ids=user_ids)
     _collect(USER_PACKS_DIR, "user", packs)
     out = {"packs": packs, "entries": entries}
-    _PACKS_CACHE["key"], _PACKS_CACHE["data"] = key, out
+    _PACKS_CACHE["key"], _PACKS_CACHE["data"], _PACKS_CACHE["st_sig"] = key, out, st_sig
     return out
 
 
@@ -4243,20 +4358,26 @@ def import_pack(data) -> tuple[bool, str]:
         p = os.path.abspath(data)
         if not os.path.isfile(p):
             return False, f"找不到文件：{p}"
+        if not p.lower().endswith(".json"):
+            return False, "只允许导入 .json 格式的资源包文件"
         try:
+            if os.path.getsize(p) > 16 * 1024 * 1024:
+                return False, "资源包文件过大（上限 16 MB）"
             data = json.loads(Path(p).read_text(encoding="utf-8"))
         except Exception as e:
             return False, f"不是合法的 JSON：{e}"
     ok, why = pack_validate(data)
     if not ok:
         return False, why
-    pid = str(data["id"])
-    try:
-        USER_PACKS_DIR.mkdir(parents=True, exist_ok=True)
-        _atomic_write(USER_PACKS_DIR / f"{pid}.json", data)
-    except OSError as e:
-        return False, f"写入失败：{e}"
-    _PACKS_CACHE["key"] = None
+    pid = str(data["id"]).strip()
+    data = dict(data, id=pid)
+    with _lock:
+        try:
+            USER_PACKS_DIR.mkdir(parents=True, exist_ok=True)
+            _atomic_write(USER_PACKS_DIR / f"{pid}.json", data)
+        except OSError as e:
+            return False, f"写入失败：{e}"
+        _PACKS_CACHE["key"] = None
     return True, f"{data.get('name')}（{why}）"
 
 
@@ -4848,6 +4969,9 @@ def main() -> None:
     _BOUND_PORT = port
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     httpd.busy = False  # type: ignore[attr-defined]
+    from ocleaner.runtime import set_active_server as _set_active_server
+    _set_active_server(httpd)
+    _eng_speeds_load()
     httpd._last_seen = time.monotonic()  # type: ignore[attr-defined]
     httpd._has_client = False  # type: ignore[attr-defined]
     httpd._bye_deadline = 0.0  # type: ignore[attr-defined]

@@ -45,12 +45,17 @@ import ocleaner.core as _core
 
 def _history_db(letter, day=None, sample=None):
     """按盘按日更新，同日覆盖。JSON 镜像可在 SQLite 不可用时独立工作。"""
+    letter = (letter or "C").rstrip(":").upper()
     path = _core.SNAPSHOTS_DIR / "history.sqlite3"
     if day is None and not path.is_file():
         return {}
     try:
         import sqlite3
-        with closing(sqlite3.connect(str(path), timeout=1)) as db, db:
+        if day is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(str(path), timeout=5)) as db, db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
             db.execute("CREATE TABLE IF NOT EXISTS snapshots (drive TEXT, day TEXT, "
                        "payload TEXT NOT NULL, PRIMARY KEY(drive,day))")
             if day:
@@ -61,7 +66,7 @@ def _history_db(letter, day=None, sample=None):
                 return {}
             result = {}
             for stamp, payload in db.execute(
-                    "SELECT day,payload FROM snapshots WHERE drive=? ORDER BY day DESC LIMIT 91",
+                    "SELECT day,payload FROM snapshots WHERE UPPER(drive)=? ORDER BY day DESC LIMIT 91",
                     (letter,)):
                 try:
                     data = json.loads(payload)
@@ -72,12 +77,20 @@ def _history_db(letter, day=None, sample=None):
             return result
     except (ImportError, OSError):
         return {}
-    except Exception:
+    except Exception as exc:
+        # 损坏的 SQLite 库自动改名隔离，防止永久失效并允许后续重建
+        msg = str(exc).lower()
+        if any(k in msg for k in ("malformed", "not a database", "corrupt", "disk image")):
+            try:
+                if path.is_file():
+                    path.rename(path.with_name(f"history.sqlite3.corrupt-{int(time.time())}"))
+            except OSError:
+                pass
         traceback.print_exc()
         return {}
 
 
-def _file_insights(cur, past, changes):
+def _file_insights(cur, past, changes, new_files=None):
     def missing(left, right):
         rows = {}
         for key in sorted(left.keys() - right.keys()):
@@ -87,25 +100,44 @@ def _file_insights(cur, past, changes):
 
     entered, exited = missing(cur, past), missing(past, cur)
     moves = []
+    moved_old: set[str] = set()
+    moved_new: set[str] = set()
     for key in entered.keys() & exited.keys():
         if len(entered[key]) == len(exited[key]) == 1:
-            moves.append({"old": exited[key][0]["path"], "path": entered[key][0]["path"],
-                          "size": key[1]})
+            old_p = exited[key][0]["path"]
+            new_p = entered[key][0]["path"]
+            moves.append({"old": old_p, "path": new_p, "size": key[1]})
+            moved_old.add(ntpath.normcase(ntpath.normpath(old_p)))
+            moved_new.add(ntpath.normcase(ntpath.normpath(new_p)))
     moves.sort(key=lambda x: (-x["size"], x["path"]))
-    gone = sorted((item for group in exited.values() for item in group),
-                  key=lambda x: -x["size"])
+    gone = sorted(
+        (item for group in exited.values() for item in group
+         if ntpath.normcase(ntpath.normpath(item["path"])) not in moved_old),
+        key=lambda x: -x["size"])
     rules = [(ntpath.normcase(os.path.expandvars(base)).rstrip("\\") + "\\*",
               app.get("name") or app["id"])
              for app in _load_appclean_apps() for base in app.get("bases", []) if base]
     rules.sort(key=lambda pair: -len(pair[0]))
+
+    def _owner(p: str) -> str:
+        np = ntpath.normcase(ntpath.normpath(p))
+        owner = next((name for pattern, name in rules if fnmatch.fnmatchcase(np, pattern)), "")
+        if not owner and "\\steamapps\\common\\" in np:
+            owner = "Steam"
+        return owner
+
     totals = {}
     for row in changes:
-        path = ntpath.normcase(row["path"])
-        owner = next((name for pattern, name in rules if fnmatch.fnmatchcase(path, pattern)), "")
-        if not owner and "\\steamapps\\common\\" in path:
-            owner = "Steam"
+        owner = _owner(row["path"])
         if owner:
             totals[owner] = totals.get(owner, 0) + row["delta"]
+    for item in (new_files or []):
+        np = ntpath.normcase(ntpath.normpath(item["path"]))
+        if np in moved_new:
+            continue
+        owner = _owner(item["path"])
+        if owner:
+            totals[owner] = totals.get(owner, 0) + int(item.get("size") or 0)
     return {"possible_moves": moves[:20], "left_list": gone[:30],
             "apps": sorted(({"name": name, "delta": delta} for name, delta in totals.items()),
                            key=lambda x: -abs(x["delta"]))}
@@ -201,11 +233,14 @@ def snapshot_diff(letter: str, days: int = 7) -> dict:
     target = (dates[0] - timedelta(days=max(1, days)))
     past_date = min(dates[1:], key=lambda d: abs((d - target).days))
     past = snaps[past_date]
-    now_map = {d["path"]: d["size"] for d in latest.get("dirs", [])}
-    then_map = {d["path"]: d["size"] for d in past.get("dirs", [])}
+    now_map = {d["path"]: d["size"] for d in latest.get("dirs", [])
+               if isinstance(d, dict) and "path" in d and "size" in d}
+    then_map = {d["path"]: d["size"] for d in past.get("dirs", [])
+                if isinstance(d, dict) and "path" in d and "size" in d}
     def file_index(snapshot):
         return {ntpath.normcase(ntpath.normpath(f["path"])): f
-                for f in snapshot.get("files", [])}
+                for f in snapshot.get("files", [])
+                if isinstance(f, dict) and "path" in f and "size" in f}
 
     cur_files, past_files = file_index(latest), file_index(past)
     changes = []
@@ -233,8 +268,10 @@ def snapshot_diff(letter: str, days: int = 7) -> dict:
     timeline = [snaps[d] for d in sorted(snaps)]
     growth: dict[str, int] = {}
     for prev, cur in zip(timeline, timeline[1:]):
-        prev_m = {d["path"]: d["size"] for d in prev.get("dirs", [])}
-        cur_m = {d["path"]: d["size"] for d in cur.get("dirs", [])}
+        prev_m = {ntpath.normcase(ntpath.normpath(d["path"])): d["size"]
+                  for d in prev.get("dirs", []) if isinstance(d, dict) and "path" in d and "size" in d}
+        cur_m = {ntpath.normcase(ntpath.normpath(d["path"])): d["size"]
+                 for d in cur.get("dirs", []) if isinstance(d, dict) and "path" in d and "size" in d}
         for path0, size0 in cur_m.items():
             prev0 = prev_m.get(path0)
             if prev0 is not None and size0 > prev0:
@@ -268,16 +305,19 @@ def snapshot_diff(letter: str, days: int = 7) -> dict:
         return rows
 
     nf_show = new_files[:50]
-    watched = {ntpath.normcase(x["path"]): x["path"] for x in latest.get("dirs", [])}
+    watched = {ntpath.normcase(ntpath.normpath(x["path"])): x["path"]
+               for x in latest.get("dirs", []) if isinstance(x, dict) and "path" in x}
     series = {path: [] for path in watched.values()}
     for stamp in reversed(dates[:91]):
         for item in snaps[stamp].get("dirs", []):
-            path = watched.get(ntpath.normcase(item["path"]))
+            if not isinstance(item, dict) or "path" not in item or "size" not in item:
+                continue
+            path = watched.get(ntpath.normcase(ntpath.normpath(item["path"])))
             if path:
                 series[path].append([str(stamp), item["size"]])
     return {"ok": True, "latest_date": str(dates[0]),
             "series": {k: v for k, v in series.items() if len(v) >= 2},
-            **(_file_insights(cur_files, past_files, changes) if files_available else {}),
+            **(_file_insights(cur_files, past_files, changes, new_files) if files_available else {}),
             "past_date": str(past_date), "unmatched_dirs": unknown,
             "growth_bytes": sum(r["delta"] for r in diff if r["delta"] > 0),
             "shrink_bytes": sum(-r["delta"] for r in diff if r["delta"] < 0),
@@ -295,7 +335,7 @@ def snapshot_diff(letter: str, days: int = 7) -> dict:
                       "now_h": _core.human(x["now"]) if x["now"] else "—",
                       "then_h": _core.human(x["then"]) if x["then"] else "—",
                       "new": x["new"],
-                      "hot": growth.get(x["path"], 0) >= 3}
+                      "hot": growth.get(ntpath.normcase(ntpath.normpath(x["path"])), 0) >= 3}
                      for x in ranked(50)]}
 
 
@@ -724,8 +764,9 @@ def bloatware_scan() -> dict:
         if hits:
             hit = next((f for f in found if f.get("id") == app["id"]), None)
             if hit:
-                hit["residue_dirs"] = [h for h in hits
-                                       if h not in hit.get("residue_dirs", [])]
+                cur_res = list(hit.get("residue_dirs") or [])
+                cur_res.extend(h for h in hits if h not in cur_res)
+                hit["residue_dirs"] = cur_res
             else:
                 found.append({"id": app["id"], "name": app["name"],
                               "display": app["name"], "reg_key": "",
@@ -827,8 +868,11 @@ def _tree_manifest(root: str, copy_to: str | None = None) -> dict:
                 if os.name == "nt":
                     # 使用 Windows 文件复制保留 NTFS 附加流，并拒绝覆盖。
                     import ctypes
-                    if not ctypes.windll.kernel32.CopyFileW(path, target, True):
-                        raise ctypes.WinError()
+                    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                    k32.CopyFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int]
+                    k32.CopyFileW.restype = ctypes.c_int
+                    if not k32.CopyFileW(path, target, 1):
+                        raise ctypes.WinError(ctypes.get_last_error())
                 else:
                     with open(path, "rb") as source, open(target, "xb") as dest:
                         shutil.copyfileobj(source, dest)
@@ -948,8 +992,13 @@ def _junction_move(src, dst):
     except Exception as exc:
         try:
             if os.path.lexists(backup):
-                if _core._is_reparse_dir(src) and os.path.samefile(src, dst):
-                    os.rmdir(src)
+                if _core._is_reparse_dir(src):
+                    try:
+                        same = os.path.samefile(src, dst)
+                    except OSError:
+                        same = True
+                    if same:
+                        os.rmdir(src)
                 os.rename(backup, src)
             _update_move(src, None)
         except OSError as rollback:
@@ -1034,6 +1083,10 @@ def _junction_restore(src):
             _update_move(src, dict(rec, state="cleanup", note=result["note"]))
     except OSError as exc:
         result["note"] = f"已迁回，请核对 {dst} 和迁移记录：{exc}"
+        try:
+            _update_move(src, dict(rec, state="cleanup", note=result["note"]))
+        except OSError:
+            pass
     return result
 
 
@@ -1109,9 +1162,9 @@ def appclean_scan(drive: str | None = None) -> dict:
     return {"ok": True, "apps": out}
 
 
-def _appclean_cache_allowed(path: str) -> bool:
-    """校验待清路径是否精确命中 config/appclean.json 中的 kind=='cache' 条目。"""
-    norm = os.path.normcase(os.path.normpath(path))
+def _appclean_cache_set() -> set[str]:
+    """一次性收集 config/appclean.json 中所有 kind=='cache' 条目的归一化路径集合。"""
+    allowed: set[str] = set()
     for app in _load_appclean_apps():
         for b in app.get("bases", []):
             cand = os.path.normpath(os.path.expandvars(b))
@@ -1125,36 +1178,49 @@ def _appclean_cache_allowed(path: str) -> bool:
                         os.path.join(base_found, it["sub"])))
                     hits = glob_dirs(ipath) if (it["sub"] and "*" in it["sub"]) else [ipath]
                     for h in hits:
-                        if os.path.normcase(os.path.normpath(h)) == norm:
-                            return True
-    return False
+                        allowed.add(os.path.normcase(os.path.normpath(h)))
+    return allowed
+
+
+def _appclean_cache_allowed(path: str, allowed_set: set[str] | None = None) -> bool:
+    """校验待清路径是否精确命中 config/appclean.json 中的 kind=='cache' 条目。"""
+    norm = os.path.normcase(os.path.normpath(path))
+    pool = allowed_set if allowed_set is not None else _appclean_cache_set()
+    return norm in pool
 
 
 def appclean_clean(paths: list[str]) -> dict:
-    """应用专清安全清理：仅放行签名库中的 cache 项，经护栏校验后移入回收站。"""
+    """应用专清安全清理：仅放行签名库中的 cache 项，经护栏与占用预检后移入回收站。"""
     results = []
     trashed_bytes = 0
+    allowed_set = _appclean_cache_set() if paths else set()
     for p0 in paths or []:
         norm = os.path.normpath(os.path.expandvars(str(p0).strip()))
         item = {"path": norm, "ok": False, "trashed": False, "error": None}
-        if not os.path.isabs(norm) or not os.path.exists(norm):
+        if not os.path.isabs(norm) or not os.path.lexists(norm):
             item["error"] = "路径不存在或无效"
-        elif not _appclean_cache_allowed(norm):
+        elif os.path.islink(norm) or _core._is_reparse_dir(norm):
+            item["error"] = "拒绝：目标是目录链接或符号链接（可能已搬家），未清理"
+        elif not _appclean_cache_allowed(norm, allowed_set):
             item["error"] = "拒绝：目标不在应用专清 cache 白名单内"
         else:
             ok, why = _core.check_deletable(norm, "tree", allow_user_data=True)
             if not ok:
                 item["error"] = why or "护栏拦截"
             else:
-                sz0 = _core._py_tree_size(norm) if os.path.isdir(norm) else _core._size_of(norm)
-                ok2, why2 = _core.rm_trash(norm)
-                item["ok"] = bool(ok2)
-                item["trashed"] = bool(ok2)
-                if ok2:
-                    item["size"] = sz0
-                    trashed_bytes += sz0
+                locked = _core._precheck_locked_files(norm) if os.path.isdir(norm) else []
+                if locked:
+                    item["error"] = f"目录内有 {len(locked)} 个文件正被程序占用，请先关闭对应软件"
                 else:
-                    item["error"] = why2 or "移入回收站失败"
+                    sz0 = _core._py_tree_size(norm) if os.path.isdir(norm) else _core._size_of(norm)
+                    ok2, why2 = _core.rm_trash(norm)
+                    item["ok"] = bool(ok2)
+                    item["trashed"] = bool(ok2)
+                    if ok2:
+                        item["size"] = sz0
+                        trashed_bytes += sz0
+                    else:
+                        item["error"] = why2 or "移入回收站失败"
         results.append(item)
     done = sum(1 for r in results if r["ok"])
     _APPCLEAN_CACHE.clear()
@@ -1189,6 +1255,7 @@ def glob_dirs(pattern: str) -> list:
 
 
 DUP_PROGRESS: dict = {"done": 0, "total": 0, "phase": "idle"}
+_DUP_LOCK = threading.Lock()
 _BIG_CACHE: dict = {}          # (盘符, limit) -> (时间戳, 结果)；随新扫描失效
 _APPCLEAN_CACHE: dict = {}     # drive_key -> (时间戳, 结果)；TTL 10 分钟
 _BLOAT_CACHE: dict = {"ts": 0.0, "r": None}      # TTL 10 分钟
@@ -1196,25 +1263,38 @@ _DUP_CACHE: dict = {}   # letter -> (时间戳, 结果)；会话内避免重复�
 
 
 def _allocated_bytes(path):
-    """读取文件系统分配量，失败时不使用逻辑大小冒充。"""
+    """读取文件系统分配量（仅查元数据，不触发独占冲突），失败时不使用逻辑大小冒充。"""
     try:
         if os.name != "nt":
             return os.stat(path).st_blocks * 512
         import ctypes
-        import msvcrt
 
         class StandardInfo(ctypes.Structure):
             _fields_ = [("allocation", ctypes.c_longlong), ("end", ctypes.c_longlong),
                         ("links", ctypes.c_uint32), ("pending", ctypes.c_byte),
                         ("directory", ctypes.c_byte)]
 
-        info = StandardInfo()
-        with open(path, "rb") as fh:
-            handle = ctypes.c_void_p(msvcrt.get_osfhandle(fh.fileno()))
-            if ctypes.windll.kernel32.GetFileInformationByHandleEx(
-                    handle, 1, ctypes.byref(info), ctypes.sizeof(info)):
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.argtypes = [
+            ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p,
+            ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p]
+        k32.CreateFileW.restype = ctypes.c_void_p
+        k32.GetFileInformationByHandleEx.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+        k32.GetFileInformationByHandleEx.restype = ctypes.c_int
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
+
+        h = k32.CreateFileW(path, 0, 7, None, 3, 0x02000000, None)
+        if not h or h == ctypes.c_void_p(-1).value:
+            return None
+        try:
+            info = StandardInfo()
+            if k32.GetFileInformationByHandleEx(h, 1, ctypes.byref(info), ctypes.sizeof(info)):
                 if info.links == 1 and info.allocation >= 0:
                     return info.allocation
+        finally:
+            k32.CloseHandle(h)
     except (OSError, AttributeError):
         pass
     return None
@@ -1230,37 +1310,52 @@ def dupfiles_scan(drive: str, floor_mb: int = DUP_FLOOR_MB) -> dict:
             and time.time() - hit[0] < 300
             and hit[2] == floor_mb):
         return hit[1]
-    """在扫描缓存里找「体积相同且首尾采样一致」的大文件组。
+    if not _DUP_LOCK.acquire(blocking=False):
+        return {"error": "已有重复文件扫描正在进行，请稍候", "groups": []}
+    try:
+        return _dupfiles_scan_impl(letter0, floor_mb)
+    finally:
+        _DUP_LOCK.release()
 
-    返回 groups（按可回收体积降序）：每组带 dup 文件数、可回收体积
-    （按分配量保守估算，无法测量时为 None）与成员清单；成员里 dup=true 的文件互相重复。
-    """
-    letter = (drive or "C").rstrip(":").upper()
+
+def _dupfiles_scan_impl(letter: str, floor_mb: int) -> dict:
     cached = _core._WIZ_DIRS.get(letter)
     if not cached or not cached.get("table"):
         return {"error": f"请先对 {letter}: 盘做一次全盘扫描"
                          "（重复检测基于扫描明细缓存，不重复读盘）",
                 "groups": []}
     floor = max(1, int(floor_mb)) * 1024 * 1024
-    by_size: dict[int, list] = {}
-    seen_inodes: set[tuple[int, int]] = set()
+    # 先按缓存中的逻辑体积粗分桶，仅对同体积 ≥2 个候选再做单次 lstat（大幅减少系统调用）
+    raw_by_size: dict[int, list[tuple[str, str]]] = {}
     for _parent, items in cached["table"]["files"].items():
         for name, sz, full in items:
             if sz >= floor:
-                try:
-                    st = os.lstat(full)
-                    if os.path.islink(full) or (getattr(st, "st_file_attributes", 0) & 0x400):
-                        continue
-                    if st.st_nlink > 1 or st.st_size != sz:
-                        continue
-                    if st.st_ino:
-                        ino_key = (st.st_dev, st.st_ino)
-                        if ino_key in seen_inodes:
-                            continue
-                        seen_inodes.add(ino_key)
-                except OSError:
+                raw_by_size.setdefault(sz, []).append((full, name))
+    by_size: dict[int, list] = {}
+    seen_inodes: set[tuple[int, int]] = set()
+    for sz, raw_fs in raw_by_size.items():
+        if len(raw_fs) < 2:
+            continue
+        for full, name in raw_fs:
+            try:
+                st = os.lstat(full)
+                attrs = getattr(st, "st_file_attributes", 0)
+                if stat.S_ISLNK(st.st_mode):
                     continue
-                by_size.setdefault(sz, []).append((full, name))
+                if attrs & 0x400:
+                    # 放行 WOF CompactOS 压缩文件 (0x80000017)，跳过其它符号链接/云占位重解析点
+                    if getattr(st, "st_reparse_tag", 0) != 0x80000017 or (attrs & (0x1000 | 0x400000)):
+                        continue
+                if st.st_nlink > 1 or st.st_size != sz:
+                    continue
+                if st.st_ino:
+                    ino_key = (st.st_dev, st.st_ino)
+                    if ino_key in seen_inodes:
+                        continue
+                    seen_inodes.add(ino_key)
+            except OSError:
+                continue
+            by_size.setdefault(sz, []).append((full, name))
     cand = [(sz, fs) for sz, fs in by_size.items() if len(fs) >= 2]
     cand.sort(key=lambda x: -(x[0] * len(x[1])))
     cand = cand[:DUP_MAX_GROUPS]
@@ -1379,7 +1474,8 @@ def downloads_advice(limit_names: int = 3) -> dict:
     total_files = 0
     total_size = 0
     try:
-        entries = list(os.scandir(root))
+        with os.scandir(root) as it:
+            entries = list(it)
     except OSError as e:
         return {"error": f"无法读取下载目录：{e}", "path": root}
     for e in entries:
@@ -1471,7 +1567,8 @@ def downloads_archive(root: str | None = None,
         return {"error": f"下载目录不存在：{root}"}
     moves = []
     try:
-        entries = list(os.scandir(root))
+        with os.scandir(root) as it:
+            entries = list(it)
     except OSError as e:
         return {"error": f"无法读取下载目录：{e}"}
     only_set = {os.path.normpath(os.path.abspath(p0)).lower() for p0 in only} \
@@ -1479,6 +1576,8 @@ def downloads_archive(root: str | None = None,
     for e in entries:
         try:
             if e.name.startswith("."):
+                continue
+            if e.is_symlink() or _core._is_reparse_dir(e.path):
                 continue
             # 未显式指定 only 时只归档顶层文件，避免把已有分类子目录再次嵌套进「未识别」
             if only_set is None:
@@ -1500,8 +1599,8 @@ def downloads_archive(root: str | None = None,
             os.makedirs(target_dir, exist_ok=True)
             dst = os.path.join(target_dir, e.name)
             k = 1
-            stem, ext = os.path.splitext(e.name)
-            while os.path.exists(dst):
+            stem, ext = (e.name, "") if kind0 == "dir" else os.path.splitext(e.name)
+            while os.path.lexists(dst):
                 dst = os.path.join(target_dir, f"{stem}({k}){ext}")
                 k += 1
             shutil.move(e.path, dst)
@@ -1539,10 +1638,10 @@ def downloads_archive_undo() -> dict:
         remaining = []
         for m in session.get("moves", []):
             try:
-                if not os.path.exists(m["to"]):
+                if not os.path.lexists(m["to"]):
                     remaining.append(m)
                     errors.append(f"{m['name']}：暂时找不到归档文件，已保留撤销记录")
-                elif os.path.exists(m["from"]):
+                elif os.path.lexists(m["from"]):
                     errors.append(f"{m['name']}：原位置已存在同名项，未覆盖")
                     remaining.append(m)
                 else:

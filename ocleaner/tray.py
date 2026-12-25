@@ -68,9 +68,23 @@ def focus_existing_window(title_prefix: str = "O-Cleaner") -> bool:
         return False
     try:
         from ctypes import wintypes
-        user32 = ctypes.windll.user32
-        found: list[int] = []
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
         WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.IsIconic.argtypes = [wintypes.HWND]
+        user32.IsIconic.restype = wintypes.BOOL
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetClassNameW.restype = ctypes.c_int
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+        found: list[int] = []
 
         def _cb(hwnd, _lp):
             if not user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
@@ -148,8 +162,10 @@ def _tray_worker(url: str) -> None:
         user32.DefWindowProcW.restype = ctypes.c_longlong
         kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
         kernel32.GetModuleHandleW.restype = wintypes.HMODULE
-        user32.LoadIconW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR]
+        user32.LoadIconW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
         user32.LoadIconW.restype = wintypes.HICON
+        user32.DestroyWindow.argtypes = [wintypes.HWND]
+        user32.DestroyWindow.restype = wintypes.BOOL
         user32.CreatePopupMenu.argtypes = []
         user32.CreatePopupMenu.restype = wintypes.HMENU
         user32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
@@ -273,19 +289,32 @@ def _tray_worker(url: str) -> None:
             hinst, None)
         if not hwnd:
             return
-        hicon = user32.LoadIconW(None, 32512)
-        nid = NOTIFYICONDATAW(cbSize=ctypes.sizeof(NOTIFYICONDATAW),
-                              hWnd=hwnd, uID=1, uFlags=0x01 | 0x02 | 0x04,
-                              uCallbackMessage=WM_USER_TRAY, hIcon=hicon,
-                              szTip="O-Cleaner —— 双击打开 / 右键菜单")
-        nid_cb = 1
-        if not shell32.Shell_NotifyIconW(0, ctypes.byref(nid)):
-            return
-        msg = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            user32.TranslateMessage(ctypes.byref(msg))
-            user32.DispatchMessageW(ctypes.byref(msg))
-        shell32.Shell_NotifyIconW(2, ctypes.byref(nid))
-        os._exit(0)
-    except Exception:  # noqa: BLE001
-        pass
+        try:
+            hicon = user32.LoadIconW(None, ctypes.c_void_p(32512))
+            nid = NOTIFYICONDATAW(cbSize=ctypes.sizeof(NOTIFYICONDATAW),
+                                  hWnd=hwnd, uID=1, uFlags=0x01 | 0x02 | 0x04,
+                                  uCallbackMessage=WM_USER_TRAY, hIcon=hicon,
+                                  szTip="O-Cleaner —— 双击打开 / 右键菜单")
+            nid_cb = 1
+            if not shell32.Shell_NotifyIconW(0, ctypes.byref(nid)):
+                user32.DestroyWindow(hwnd)
+                return
+            msg = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+            shell32.Shell_NotifyIconW(2, ctypes.byref(nid))
+            user32.DestroyWindow(hwnd)
+            os._exit(0)
+        except Exception:  # noqa: BLE001
+            try:
+                user32.DestroyWindow(hwnd)
+            except Exception:
+                pass
+            raise
+    except Exception as exc:  # noqa: BLE001
+        try:
+            import sys as _sys
+            print(f"[tray] 系统托盘初始化失败：{type(exc).__name__}: {exc}", file=_sys.stderr)
+        except Exception:
+            pass

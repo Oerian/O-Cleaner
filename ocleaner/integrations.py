@@ -67,15 +67,25 @@ def _sync_cfg() -> dict:
     return d if isinstance(d, dict) else {}
 
 
-def _sync_save_cfg(cfg: dict) -> None:
+def _read_resp_limited(resp, limit: int = 16 * 1024 * 1024) -> bytes:
+    """带大小上限的 HTTP 响应读取，同时兼容单元测试无参 read() mock。"""
     try:
-        _core.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        if cfg.get("token"):
-            # P1-4：令牌 DPAPI 加密落盘，明文不出现在任何文件里
-            cfg["token"] = _dpapi_protect(str(cfg["token"]))
-        _atomic_write(_core._SYNC_CFG_PATH, cfg)
-    except OSError:
-        pass
+        raw = resp.read(limit + 1)
+    except TypeError:
+        raw = resp.read()
+    if len(raw) > limit:
+        raise RuntimeError(f"远端响应过大（超过 {limit // (1024 * 1024)} MB 上限）")
+    return raw
+
+
+def _sync_save_cfg(cfg: dict) -> None:
+    _core.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    out = dict(cfg)
+    if out.get("token"):
+        # P1-4：令牌 DPAPI 加密落盘，明文不出现在任何文件里
+        out["token"] = _dpapi_protect(str(out["token"]))
+    with _core._lock:
+        _atomic_write(_core._SYNC_CFG_PATH, out)
 
 
 def _sync_token(body: dict | None = None) -> str:
@@ -97,10 +107,10 @@ def _gist_request(method: str, url: str, token: str,
         "Content-Type": "application/json"})
     try:
         with _core._urlopen(req, timeout=timeout) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
+            return resp.status, json.loads(_read_resp_limited(resp, _MAX_GIST_BYTES).decode("utf-8"))
     except _core._HTTPError as e:
         try:
-            detail = json.loads(e.read().decode("utf-8")).get("message", "")
+            detail = json.loads(_read_resp_limited(e, 1024 * 1024).decode("utf-8")).get("message", "")
         except Exception:
             detail = ""
         if e.code == 401:
@@ -122,13 +132,15 @@ def _validate_gist_id(gist_id: str) -> str:
 
 
 def _redact_user_text(s: str) -> str:
-    """脱敏字符串中的本机用户主目录与当前用户名，防止上传公开社区规则时泄露隐私。"""
+    """脱敏字符串中的本机用户主目录、任意 Users\\<用户名> 段与当前用户名。"""
     if not s:
         return s
     home = os.path.normpath(os.path.expanduser("~"))
     if home and len(home) > 3:
         for pat in (home, home.replace("\\", "/")):
             s = re.sub(re.escape(pat), "%USERPROFILE%", s, flags=re.I)
+    # 通用规则：拦截其它用户目录及 8.3 短名形态（C:\Users\OtherUser\...）
+    s = re.sub(r"(?i)([a-z]:[\\/]+users[\\/]+)[^\\/]+", r"\1<USER>", s)
     uname = (os.environ.get("USERNAME") or os.environ.get("USER") or "").strip()
     if uname and len(uname) >= 2:
         s = re.sub(rf"(?i)(^|[\\/]){re.escape(uname)}(?=[\\/]|$)", r"\1<USER>", s)
@@ -167,11 +179,15 @@ def _sync_push(token: str, gist_id: str = "") -> dict:
     if st not in (200, 201) or not r.get("id"):
         raise RuntimeError(f"Gist 保存失败（{st}）")
     gid = _validate_gist_id(str(r["id"]))
-    cfg = _sync_cfg()
-    if gid != gist_id:
-        cfg["gist_id"] = gid            # 首次推送：记住自动创建的 Gist
-    cfg["last_push"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    _sync_save_cfg(cfg)
+    with _core._lock:
+        cfg = _sync_cfg()
+        if gid != gist_id:
+            cfg["gist_id"] = gid            # 首次推送：记住自动创建的 Gist
+        cfg["last_push"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            _sync_save_cfg(cfg)
+        except OSError:
+            pass
     return {"gist_id": gid, "html_url": str(r.get("html_url") or "")}
 
 
@@ -448,16 +464,38 @@ def app_update_check() -> dict:
 
 
 def _detect_local_env() -> tuple[set[str], list[str]]:
-    """探测本机已安装的软件/平台特征，用于社区资源包自动匹配推荐。"""
+    """轻量探测本机已安装的软件/平台特征（免全盘游戏扫描），用于社区资源包自动匹配推荐。"""
     import os
     tags: set[str] = {"windows"}
     labels: list[str] = ["Windows"]
     try:
-        games = _core.discover_games()
-        plats = games.get("platforms") or {}
-        if games.get("found") or any(
-                isinstance(plats.get(p), dict) and plats[p].get("found")
-                for p in ("steam", "epic", "gog")):
+        has_games = False
+        pf86 = os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)"
+        pf = os.environ.get("ProgramFiles") or r"C:\Program Files"
+        pd = os.environ.get("PROGRAMDATA") or r"C:\ProgramData"
+        for gp in (
+            os.path.join(pf86, "Steam", "steamapps"),
+            os.path.join(pf, "Epic Games"),
+            os.path.join(pd, "Epic", "EpicGamesLauncher", "Data", "Manifests"),
+            r"C:\GOG Games",
+            os.path.join(pf86, "GOG Galaxy", "Games"),
+        ):
+            if os.path.isdir(gp):
+                has_games = True
+                break
+        if not has_games and _core.IS_WINDOWS:
+            import winreg
+            for hive, sub in (
+                (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\GOG.com\Games"),
+            ):
+                try:
+                    with winreg.OpenKey(hive, sub):
+                        has_games = True
+                        break
+                except OSError:
+                    continue
+        if has_games:
             tags.add("games")
             labels.append("游戏平台")
     except Exception:
@@ -537,9 +575,21 @@ def app_self_update() -> dict:
     from pathlib import Path
     from urllib.parse import urlsplit
 
-    if not _core._CLEAN_LOCK.acquire(blocking=False):
-        return {"ok": False, "error": "已有清理或维护任务在执行，请等待完成后再升级"}
-    try:
+    with _core.try_op_lock() as locked:
+        if not locked:
+            return {"ok": False, "error": "已有清理或维护任务在执行，请等待完成后再升级"}
+        return _app_self_update_locked()
+
+
+def _app_self_update_locked() -> dict:
+    import hashlib
+    import io
+    import os
+    import stat as _stat
+    import zipfile
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    if True:
         url = f"https://api.github.com/repos/{_APP_REPO}/releases/latest"
         try:
             req = _core._UrlRequest(url, headers={"User-Agent": _core.APP_UA})
@@ -631,28 +681,55 @@ def app_self_update() -> dict:
             return {"ok": False, "error": "升级包内未包含可更新的程序文件"}
 
         updated = 0
-        for dst, content in staged:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dst.with_name(f".{dst.name}.{os.getpid()}.upd")
-            tmp.write_bytes(content)
-            try:
+        rolled_backups: list[tuple[Path, Path | None]] = []
+        tmp_files: list[Path] = []
+        try:
+            # 阶段 1：先将全部新文件写到同目录 .upd，确保磁盘空间充足且无写入错误
+            staged_tmps: list[tuple[Path, Path]] = []
+            for dst, content in staged:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_name(f".{dst.name}.{os.getpid()}.upd")
+                tmp.write_bytes(content)
+                tmp_files.append(tmp)
+                staged_tmps.append((dst, tmp))
+            # 阶段 2：逐个备份旧文件再替换；任一失败则逆序回滚，防程序半新半旧撕裂
+            for dst, tmp in staged_tmps:
+                bak = dst.with_name(f".{dst.name}.{os.getpid()}.bak") if dst.exists() else None
+                if bak is not None:
+                    bak.unlink(missing_ok=True)
+                    try:
+                        os.rename(dst, bak)
+                    except OSError:
+                        # 已加载 DLL 改名失败时回落尝试 .old
+                        bak = dst.with_name(f"{dst.name}.old")
+                        bak.unlink(missing_ok=True)
+                        os.rename(dst, bak)
                 os.replace(tmp, dst)
-            except PermissionError:
-                # Windows 下已加载的 DLL（如 mft_fast.dll）无法直接覆盖，先改名占位再落新文件
-                old_bak = dst.with_name(f"{dst.name}.old")
+                rolled_backups.append((dst, bak))
+                updated += 1
+        except OSError as exc:
+            for dst_r, bak_r in reversed(rolled_backups):
                 try:
-                    if old_bak.exists():
-                        old_bak.unlink()
-                    if dst.exists():
-                        os.rename(dst, old_bak)
-                    os.replace(tmp, dst)
-                except OSError as exc:
-                    tmp.unlink(missing_ok=True)
-                    return {"ok": False, "error": f"写入 {dst.name} 失败：{exc}"}
-            updated += 1
+                    if bak_r is not None and bak_r.exists():
+                        os.replace(bak_r, dst_r)
+                    else:
+                        dst_r.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return {"ok": False, "error": f"写入更新文件失败并已回滚：{exc}"}
+        finally:
+            for tf in tmp_files:
+                try:
+                    tf.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            for _dst_r, bak_r in rolled_backups:
+                if bak_r is not None and bak_r.suffix == ".bak":
+                    try:
+                        bak_r.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         return {"ok": True, "version": tag or None, "updated_files": updated, "need_restart": True}
-    finally:
-        _core._CLEAN_LOCK.release()
 
 def ai_chat(messages: list[dict], timeout: int | None = None) -> tuple[bool, str]:
     """调用用户自己的 Chat Completions 接口。返回 (成功, 文本或错误)。"""
@@ -676,7 +753,7 @@ def ai_chat(messages: list[dict], timeout: int | None = None) -> tuple[bool, str
         req = _core._UrlRequest(base + "/chat/completions", data=body,
                           method="POST", headers=headers)
         with _core._urlopen(req, timeout=timeout or int(cfg.get("timeout") or 60)) as r:
-            data = json.loads(r.read().decode("utf-8", "replace"))
+            data = json.loads(_read_resp_limited(r, 16 * 1024 * 1024).decode("utf-8", "replace"))
     except Exception as e:
         return False, f"调用失败：{e}"
     try:

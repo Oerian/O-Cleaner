@@ -182,12 +182,13 @@ def _bundle_unit_bytes(u: dict) -> int | None:
     size = u.get("size")
     if isinstance(size, dict):
         try:
+            import math
             val = float(size.get("value"))
             mult = _UNIT_MULT.get(str(size.get("unit") or "").lower())
-        except (TypeError, ValueError):
+            if math.isfinite(val) and val > 0 and mult:
+                return int(val * mult)
+        except (TypeError, ValueError, OverflowError):
             return None
-        if val > 0 and mult:
-            return int(val * mult)
     return None
 
 
@@ -216,6 +217,11 @@ def _import_bundle(body: dict) -> dict:
     if str((body or {}).get("kind") or "") != "ocleaner-custom":
         raise ValueError("这不是 O-Cleaner 自定义数据包"
                          "（kind 应为 ocleaner-custom）")
+    with _lock:
+        return _import_bundle_locked(body)
+
+
+def _import_bundle_locked(body: dict) -> dict:
     rep = {"units_added": 0, "units_updated": 0, "units_skipped": [],
            "overrides_applied": 0, "overrides_skipped": [],
            "rules_added": 0, "rules_updated": 0, "rules_skipped": [],
@@ -283,6 +289,8 @@ def _import_bundle(body: dict) -> dict:
                     entry[f] = t.strip()
             if isinstance(v.get("cleanable"), bool):
                 entry["cleanable"] = v["cleanable"]
+            if isinstance(v.get("excluded"), bool):
+                entry["excluded"] = v["excluded"]
             if isinstance(v.get("pin"), bool):
                 entry["pin"] = v["pin"]
             if v.get("label_kind") in ("clean", "unk", "keep"):
@@ -346,8 +354,11 @@ def _import_bundle(body: dict) -> dict:
             if not isinstance(g0, dict):
                 continue
             gname = str(g0.get("name") or "").strip()[:60]
+            raw_paths = g0.get("paths")
+            if not isinstance(raw_paths, list):
+                continue
             gpaths = [str(x).replace("/", "\\").rstrip("\\").strip().lower()
-                      for x in (g0.get("paths") or []) if str(x).strip()]
+                      for x in raw_paths if str(x).strip()]
             if not gname or not gpaths:
                 continue
             if gname in by_gname:
