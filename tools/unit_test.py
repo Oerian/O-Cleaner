@@ -1005,12 +1005,163 @@ def main() -> int:
           len(_bare_dlg) == 0, f"found={_bare_dlg}")
 
     audit_regressions()
+    deep_audit_regressions()
     failed = [c for c in _checks if not c[1]]
     print(f"\n==== unit_test：通过 {len(_checks) - len(failed)} 项，"
           f"失败 {len(failed)} 项 ====")
     for name, _ok, detail in failed:
         print(f"  FAILED: {name}  {detail}")
     return 1 if failed else 0
+
+
+def deep_audit_regressions() -> None:
+    """全量审计与全局优化回归测试（覆盖 P0/P1 安全护栏、恢复、SQLite、引擎与脱敏）。"""
+    import ctypes
+    import struct
+    import ocleaner.games as _games
+    import ocleaner.integrations as _integ
+    import ocleaner.analysis as _anal
+    import ocleaner.recycle as _rec
+    import ocleaner.scheduler as _sched
+
+    # 1) Epic/GOG 平台安装根公共父目录隔离 & VDF 注释兼容
+    check("游戏残留隔离：拒绝通用公共父目录作为平台根",
+          not _games._is_dedicated_platform_root("epic", r"C:\Program Files")
+          and not _games._is_dedicated_platform_root("epic", r"D:\Games")
+          and not _games._is_dedicated_platform_root("gog", r"C:\Users\Alice\Desktop")
+          and _games._is_dedicated_platform_root("epic", r"C:\Program Files\Epic Games")
+          and _games._is_dedicated_platform_root("gog", r"C:\GOG Games")
+          and _games._is_dedicated_platform_root("gog", r"C:\Program Files (x86)\GOG Galaxy\Games"))
+    vdf = _games._parse_vdf('// comment\n"libraryfolders"\n{\n  // path comment\n  "0"\n  {\n    "path" "D:\\\\Steam"\n  }\n}\n')
+    check("VDF 解析：兼容 // 行注释不破坏键值配对",
+          isinstance(vdf.get("libraryfolders"), dict)
+          and (vdf["libraryfolders"].get("0") or {}).get("path") == r"D:\Steam",
+          f"{vdf}")
+
+    # 2) DATA_DIR（非 TEMP）祖先保护 & Program Files 已安装程序 GPUCache 保护
+    _orig_dd = app.DATA_DIR
+    try:
+        with tempfile.TemporaryDirectory() as td_g:
+            fake_parent = Path(td_g) / "custom_parent"
+            fake_data = fake_parent / "oc_data"
+            fake_data.mkdir(parents=True)
+            # 模拟非 TEMP 场景：借用仓库父盘下的真实路径结构由 check_deletable 校验逻辑覆核
+            app.DATA_DIR = Path(app.BASE_DIR) / "_non_tmp_data_probe"
+            ok_anc, why_anc = app.check_deletable(str(Path(app.BASE_DIR).parent), "tree", allow_user_data=True)
+            check("护栏自保护：非临时 DATA_DIR 祖先目录显式也拒绝",
+                  not ok_anc and ("自身" in why_anc or "数据目录" in why_anc or "系统" in why_anc or "根目录" in why_anc),
+                  f"ok={ok_anc} why={why_anc}")
+            # 已安装程序子目录（含 unins000.exe）下的 GPUCache 必须被 P0-3 拒绝
+            prog_dir = Path(td_g) / "MyApp"
+            gpu_dir = prog_dir / "GPUCache"
+            gpu_dir.mkdir(parents=True)
+            (prog_dir / "unins000.exe").write_bytes(b"MZ")
+            ok_gpu, why_gpu = app.check_deletable(str(gpu_dir), "tree", allow_user_data=False)
+            check("护栏加固：已安装程序自带 GPUCache 被 P0-3 拒绝",
+                  not ok_gpu and "已安装程序" in why_gpu, f"ok={ok_gpu} why={why_gpu}")
+    finally:
+        app.DATA_DIR = _orig_dd
+
+    # 3) deleter.py 带尾斜杠原路径的断电恢复
+    _orig_pd = app.PENDING_DELETES_PATH
+    try:
+        with tempfile.TemporaryDirectory() as td_del:
+            tp = Path(td_del)
+            app.PENDING_DELETES_PATH = tp / "pending.json"
+            orig_dir = tp / "sample"
+            stage_dir = tp / "sample.oc-deleting-123-abcd"
+            stage_dir.mkdir()
+            (stage_dir / "keep.txt").write_text("ok", encoding="utf-8")
+            app._atomic_write(app.PENDING_DELETES_PATH, [{
+                "original": str(orig_dir) + "\\",
+                "staging": str(stage_dir),
+                "ts": time.time(),
+            }])
+            rec_out = app.recover_pending_deletes()
+            check("断电恢复：带尾斜杠 original 路径能正常恢复暂存目录",
+                  orig_dir.is_dir() and (orig_dir / "keep.txt").is_file()
+                  and any(x.get("restored") for x in rec_out),
+                  f"out={rec_out}")
+    finally:
+        app.PENDING_DELETES_PATH = _orig_pd
+
+    # 4) recycle.py 长路径 $I 解析与按删除时间戳最新优先还原
+    with tempfile.TemporaryDirectory() as td_rb:
+        tp = Path(td_rb)
+        long_orig = "C:\\" + ("a" * 200 + "\\") * 6 + "target.txt"  # > 1200 chars
+        raw_u16 = (long_orig + "\x00").encode("utf-16le")
+        i_path = tp / "$I123456.txt"
+        i_path.write_bytes(struct.pack("<qqqi", 2, 42, 133000000000000000, len(long_orig) + 1) + raw_u16)
+        parsed = _rec._parse_i_file_ex(str(i_path))
+        check("回收站 $I 解析：支持超 1024 字符长路径并保留删除时间戳",
+              parsed is not None and parsed[0] == long_orig and parsed[3] == 133000000000000000,
+              f"parsed={parsed and (len(parsed[0]), parsed[3])}")
+
+    # 5) tray.py LoadIconW 签名实测（Windows 下使用 ctypes.c_void_p 传 32512 不抛 ArgumentError）
+    if os.name == "nt":
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.LoadIconW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        u32.LoadIconW.restype = ctypes.c_void_p
+        hicon = u32.LoadIconW(None, ctypes.c_void_p(32512))
+        check("托盘图标：LoadIconW 使用 c_void_p 签名可加载系统默认图标", bool(hicon), f"hicon={hicon}")
+
+    # 6) apply_lang_payload 不原地污染缓存字典 & _dir_children_index O(1) 索引
+    sample_payload = {"nodes": [{"rule_id": "win_temp", "name": "Temp", "label": "Windows 临时文件"}]}
+    en_copy = app.apply_lang_payload(sample_payload, "en")
+    check("语言切换隔离：apply_lang_payload 不原地修改共享缓存",
+          en_copy is not sample_payload and sample_payload["nodes"][0]["label"] == "Windows 临时文件")
+    tbl_idx = {"dirs": {r"d:\a": 100, r"d:\a\sub1": 40, r"d:\a\sub2": 60, r"d:\a\sub2\deep": 10}}
+    idx_map = app._dir_children_index(tbl_idx)
+    check("目录子项索引：按父路径分桶且按体积降序排列",
+          idx_map.get(r"d:\a") == [(r"d:\a\sub2", 60), (r"d:\a\sub1", 40)], f"{idx_map}")
+
+    # 7) pack_validate 拒绝保留名/.. & _import_bundle 保留 excluded 防 inf 崩溃
+    check("资源包校验：拒绝 .. / index / CON 保留名",
+          not app.pack_validate({"id": "a..b", "name": "x", "entries": [{"title": "t", "match": {"any": ["a"]}}]})[0]
+          and not app.pack_validate({"id": "index", "name": "x", "entries": [{"title": "t", "match": {"any": ["a"]}}]})[0]
+          and not app.pack_validate({"id": "CON", "name": "x", "entries": [{"title": "t", "match": {"any": ["a"]}}]})[0])
+    orig_ov, orig_cv = app.OVERRIDES_PATH, app.CONVERT_PATH
+    try:
+        with tempfile.TemporaryDirectory() as td_bd:
+            app.OVERRIDES_PATH = Path(td_bd) / "ov.json"
+            app.CONVERT_PATH = Path(td_bd) / "cv.json"
+            rep_b = app._import_bundle({
+                "kind": "ocleaner-custom",
+                "units": [{"label": "inf-bad", "size": {"value": "inf", "unit": "MB"}}],
+                "overrides": {r"D:\KeepMe": {"excluded": True, "label": "保留"}},
+            })
+            ov_saved = app.load_overrides().get("targets", {})
+            check("自定义包导入：拒绝 inf 体积且保留 overrides.excluded",
+                  len(rep_b.get("units_skipped") or []) == 1
+                  and ov_saved.get(r"d:\keepme", {}).get("excluded") is True,
+                  f"rep={rep_b} ov={ov_saved}")
+    finally:
+        app.OVERRIDES_PATH, app.CONVERT_PATH = orig_ov, orig_cv
+
+    # 8) SQLite 快照损坏自愈与盘符大小写归一
+    orig_sn = app.SNAPSHOTS_DIR
+    try:
+        with tempfile.TemporaryDirectory() as td_sq:
+            app.SNAPSHOTS_DIR = Path(td_sq)
+            bad_db = app.SNAPSHOTS_DIR / "history.sqlite3"
+            bad_db.write_bytes(b"NOT_A_VALID_SQLITE_FILE_CORRUPTED")
+            res_corrupt = _anal._history_db("c")
+            corrupt_renamed = list(app.SNAPSHOTS_DIR.glob("history.sqlite3.corrupt-*"))
+            _anal._history_db("c", "2026-12-20", {"dirs": [], "files": []})
+            rebuilt = _anal._history_db("C")
+            check("SQLite 快照：损坏库自动改名隔离并重建，盘符大小写归一",
+                  res_corrupt == {} and len(corrupt_renamed) == 1 and len(rebuilt) == 1,
+                  f"renamed={len(corrupt_renamed)} rebuilt={len(rebuilt)}")
+    finally:
+        app.SNAPSHOTS_DIR = orig_sn
+
+    # 9) 脱敏覆盖其他用户路径 & scheduler 轻量状态查询
+    redacted = _integ._redact_user_text(r"C:\Users\OtherUser\Documents\secret.txt")
+    check("隐私脱敏：拦截非当前用户的 C:\\Users\\<Other> 路径段",
+          "OtherUser" not in redacted and "<USER>" in redacted, redacted)
+    sch_light = _sched.schedule_state(with_summary=False)
+    check("定时调度：with_summary=False 不加载历史摘要",
+          "last_summary" not in sch_light and "enabled" in sch_light)
 
 
 if __name__ == "__main__":

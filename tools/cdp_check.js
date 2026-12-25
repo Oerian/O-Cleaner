@@ -2377,6 +2377,58 @@ class CDP {
   check("规则保存防重复提交且失败后可重试",interaction.saves===1 && interaction.locked && interaction.restored);
   check("重复文件进度接口慢响应时无并发积压",interaction.polls>0 && interaction.peak===1);
 
+  // 全量审计 P0/P1 回归：分析中心展开委托、全选仅选可清理、自定义体积门槛、clbar 分母、分析中心切语言
+  const auditUi = await evaluate(`(async () => {
+    const stage = $('analysisStage');
+    const savedStage = stage.innerHTML;
+    const savedMin = $('fsMinSel') ? $('fsMinSel').value : '';
+    try {
+      // 1) 分析中心 #analysisStage 内 .bfexp / .dupexp / .nfexp 展开按钮委托
+      stage.innerHTML =
+        '<button class="bfexp" data-i="0">展开 ▾</button><div id="bfk0" style="display:none">bf</div>' +
+        '<button class="dupexp" data-i="1">展开 ▾</button><div id="dupk1" style="display:none">dup</div>' +
+        '<button class="nfexp" data-nf="2">展开 ▾</button><div id="nfk2" style="display:none">nf</div>';
+      stage.querySelector('.bfexp').click();
+      stage.querySelector('.dupexp').click();
+      stage.querySelector('.nfexp').click();
+      const expOk = $('bfk0').style.display === '' && $('dupk1').style.display === '' && $('nfk2').style.display === '';
+
+      // 2) 自定义最小体积过滤门槛不抛 lang is not defined
+      let minErr = '';
+      try { applyFsMinValue('25'); } catch (e) { minErr = String(e); }
+      const minOk = !minErr && $('fsMinSel') && $('fsMinSel').value === '25';
+      const customOpt = $('fsMinSel')?.querySelector('option[data-custom-min="25"]');
+      if (customOpt) customOpt.remove();
+      if ($('fsMinSel') && savedMin) $('fsMinSel').value = savedMin;
+
+      // 3) 工具栏「全选」只勾选 data-clean="1"，不误勾建议保留项
+      const chart = $('fsChart');
+      const savedChart = chart.innerHTML;
+      const prevSel = new Set(selected), prevPaths = new Set(selPaths);
+      chart.innerHTML =
+        '<input type="checkbox" class="rowsel" data-path="C:\\\\CleanA" data-clean="1">' +
+        '<input type="checkbox" class="rowsel" data-path="C:\\\\KeepB" data-clean="0">';
+      selPaths.clear();
+      $('btnAll').click();
+      const allCleanOnly = selPaths.has('C:\\\\CleanA') && !selPaths.has('C:\\\\KeepB');
+      chart.innerHTML = savedChart;
+      selected = prevSel; selPaths = prevPaths; updateFooter(); renderRules();
+
+      // 4) clbar 分母含 cleanSum，总宽度不超过 100.5%
+      const bars = [...document.querySelectorAll('#fsOverview .clbar i')];
+      const barSum = bars.reduce((a, el) => a + (parseFloat(el.style.width) || 0), 0);
+      const clbarOk = !bars.length || barSum <= 100.5;
+
+      return { expOk, minOk, minErr, allCleanOnly, clbarOk, barSum };
+    } finally {
+      stage.innerHTML = savedStage;
+    }
+  })()`);
+  check("分析中心展开按钮委托在 #analysisStage 内生效（大文件/重复/快照）", auditUi.expOk);
+  check("自定义最小体积过滤门槛无未定义变量异常", auditUi.minOk, auditUi.minErr || "");
+  check("工具栏全选仅勾选可清理项（不误勾建议保留目录）", auditUi.allCleanOnly);
+  check("磁盘概览分类占比条宽度之和不超过 100%", auditUi.clbarOk, String(auditUi.barSum));
+
   // 截图
   try {
     const shot = await cdp.send("Page.captureScreenshot",
