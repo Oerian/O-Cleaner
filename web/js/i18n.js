@@ -63,7 +63,7 @@ const I18N_EN = {
   "pane.customLibs": "Custom Game Libraries",
   "pane.customLibsHint": "Manually add any game library or a single game folder",
   "cg.namePh": "Name, e.g. Cloud-drive library",
-  "cg.pathPh": "Folder, e.g. D:\Games",
+  "cg.pathPh": "Folder, e.g. D:\\Games",
   "cg.add": "Add",
   "cg.note": "Read-only: measures size and lists top-level items. Nothing here is ever cleaned. Re-adding the same folder renames it.",
   "cg.phLabel": "Default placeholder image",
@@ -109,6 +109,9 @@ const I18N_EN = {
   "rules.help": "Save the current selection as a rule to re-apply it with one click later; tick \"Clean right after saving\" to clean these items immediately upon saving.",
   "rules.namePh": "Name the rule, e.g. \"Weekly cache cleanup\"",
   "rules.auto": "Clean right after saving",
+  "clean.busy": "A cleanup task is already running. Please wait.",
+  "hist.loading": "Loading cleanup details…",
+  "hist.restoreFail": "Restore failed",
   "rules.saving": "Saving…",
   "rules.saveError": "Could not save rule: ",
   "rules.saveBtn": "Save current selection as rule",
@@ -228,7 +231,7 @@ const I18N_EN = {
   
   "st.staleDays": "{n} days since last play",
   "st.gameBodyClean": "Game data · Cleanable", "st.gameBodyKeep": "Game data · Keep",
-  "st.recSizeAt": "Steam recorded size · in {v}", "st.missing": "Folder missing",
+  "st.recSizeAt": "Steam recorded size · in {v}", "st.platRecSizeAt": "{label} · in {v}", "st.missing": "Folder missing",
   "st.detailTitle": "Steam game (read from the Steam manifest)",
   "st.confidence": "High (Steam's own records)",
   "st.impact": "Steam recorded size {size}; last updated {updated}; last played {played} ({stale}).",
@@ -418,7 +421,7 @@ const I18N_EN = {
   "jm.intro": "Move a folder to another drive and keep its original path. You can move it back later.",
   "jm.src": "Source directory:",
   "jm.mode": "Destination:",
-  "jm.same": "Same-named directory on another drive (e.g. D:\SomeApp)",
+  "jm.same": "Same-named directory on another drive (e.g. D:\\SomeApp)",
   "jm.custom": "Custom destination path",
   "jm.drive": "Target drive:",
   "jm.noDrive": "No other local drive found",
@@ -941,9 +944,24 @@ function setLang(l) {
    "renderGuide", "drawDiskTrend", "renderDrives",
    "renderConvToggle", "renderSchedule", "renderHistory", "renderOverview",
    "renderAI", "renderCustomLibs", "renderSchSummary", "renderBfRows",
-   "renderFsGroups", "renderTrendBanner", "checkOrphanBanner"].forEach(fn => {
-    try { if (typeof window[fn] === "function") window[fn](); } catch (e) {}
+   "renderFsGroups", "renderTrendBanner", "checkOrphanBanner", "updateFooter"].forEach(fn => {
+    try {
+      if ((fn === "renderOverview" || fn === "renderChart") && $("fsScanning")) return;
+      if (typeof window[fn] === "function") window[fn]();
+    } catch (e) {}
   });
+  // 刷新自定义最小体积过滤选项文案、页面标题及当前分析中心工具
+  try {
+    const selMin = $("fsMinSel");
+    if (selMin) selMin.querySelectorAll("option[data-custom-min]").forEach(o => {
+      const s = o.dataset.customMin;
+      o.textContent = i18nLocale() === "en" ? `Filter: <${s} MB` : `过滤：<${s} MB`;
+    });
+    document.title = i18nLocale() === "en" ? "O-Cleaner - Disk Cleaner" : "O-Cleaner · 磁盘空间清理";
+    if (typeof view !== "undefined" && view === "analysis" && typeof openAnalysis === "function") {
+      openAnalysis(typeof _anTool !== "undefined" ? _anTool : "big");
+    }
+  } catch (e) {}
   // 后端返回的长文本（释义/建议）随请求的 lang 走：缓存已清，这里重拉，
   // Steam/游戏面板与目标列表才会用新语言的文案
   (async () => {

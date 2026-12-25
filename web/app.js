@@ -276,6 +276,7 @@ function renderDrives() {
   el.querySelectorAll(".drv").forEach(n => n.addEventListener("click", async () => {
     if (n.dataset.l === drive) return;
     drive = n.dataset.l; selected.clear(); subSel = {}; SCAN = {};
+    selPaths.clear(); _bfSelPaths.clear(); _dupSelPaths.clear();
     FS = null;                        // 换盘后全盘结果失效
     try { localStorage.setItem("oc-drive", drive); } catch (e) {}
     // 换到非系统盘时默认只显示「本盘专属项」：
@@ -283,6 +284,7 @@ function renderDrives() {
     // 「为什么 D 盘有浏览器缓存」这种困惑，而它们本来在 C 盘清单里就有。
     applyDefaultScope();
     renderDrives();
+    updateFooter();
     try {
       if (await loadState() === false) return;
     } catch (e) {
@@ -292,6 +294,8 @@ function renderDrives() {
     scan();                           // 背景刷新常规项
     if (view === "steam") {
       renderSteamPage();
+    } else if (view === "analysis" && _anTool) {
+      openAnalysis(_anTool);
     } else {
       // 默认全盘扫描体验：换盘时同样自动全盘扫描新选中的盘
       await startFullScan();
@@ -362,9 +366,9 @@ function renderGuide() {
     <details class="sub" style="margin-top:12px">
       <summary>${t("gd.licenseHead","第三方组件说明")}</summary>
       <div class="gnote lic" style="margin-top:8px">${esc(w.license_note || "")}
-        ${w.homepage ? `<a href="${esc(w.homepage)}" target="_blank" rel="noopener">${t("gd.homepage","官网")}</a>` : ""}
-        ${w.dist_license_url
-          ? ` · <a href="${esc(w.dist_license_url)}" target="_blank" rel="noopener">${t("gd.distLicense","分发许可")}</a>` : ""}
+        ${safeHttpUrl(w.homepage) ? `<a href="${esc(safeHttpUrl(w.homepage))}" target="_blank" rel="noopener">${t("gd.homepage","官网")}</a>` : ""}
+        ${safeHttpUrl(w.dist_license_url)
+          ? ` · <a href="${esc(safeHttpUrl(w.dist_license_url))}" target="_blank" rel="noopener">${t("gd.distLicense","分发许可")}</a>` : ""}
       </div>
     </details>`;
   const _lic2 = $("guide").querySelector("details.sub");
@@ -1068,7 +1072,12 @@ function applyPreset(p) {
   });
   $("presets").querySelectorAll(".preset").forEach(b =>
     b.classList.toggle("act", b.dataset.id === p.id));
+  document.querySelectorAll("#fsChart .rowsel").forEach(cb => {
+    const tid = cb.dataset.tid;
+    if (tid) cb.checked = selected.has(tid);
+  });
   updateFooter();
+  renderRules();
 }
 
 /* ==================== 选择与统计 ==================== */
@@ -1184,7 +1193,8 @@ function renderCumulative() {
   // 近 30 天按日趋势（#33）：日期轴均匀补零，全空柱=没跑；今天一柱描边。
   const days = s.by_day || [];
   const dayMax = Math.max(...days.map(d => d.freed), 1);
-  const todayKey = new Date().toISOString().slice(0, 10);
+  const _now = new Date();
+  const todayKey = `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, "0")}-${String(_now.getDate()).padStart(2, "0")}`;
   const dayBars = days.map(d => {
     const h = d.freed > 0 ? Math.max(3, Math.round(d.freed / dayMax * 52)) : 2;
     const label = t("stat.dayTitle","{day}  释放 {v}（{n} 次）")
@@ -1488,22 +1498,25 @@ async function saveRule() {
 }
 
 async function runRule(rule, silent) {
+  if (busy) { toast(t("clean.busy", "已有清理任务在执行，请稍候")); return; }
   const t0 = Date.now();
   if (!silent) {
     const freed = ruleFreed(rule);
     if (!(await uiConfirm(t("rule.run1","立即按规则「{n}」清理 {m} 项，").replace("{n}", rule.name).replace("{m}", ruleTargets(rule).length) +
                  t("rule.run2","预计释放 {v}。\n\n直接删除、不经过回收站，确认继续？").replace("{v}", fmt(freed)), { danger: true }))) return;
   }
+  busy = true;
   try {
-    const res = await fetch(`${API}/__oc__/run-rule?lang=${langParam()}`, {
+    const data = await apiJSON(`${API}/__oc__/run-rule?lang=${langParam()}`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id: rule.id, custom_path: customPath })
     });
-    const data = await res.json();
     if (data.error) { toast(data.error); return; }
     showCleanResult(data.entry, data.stats, t0, t("rule.cleanTitle","规则「{n}」").replace("{n}", rule.name));
   } catch (e) {
     toast(t("rule.runFail","执行规则失败：") + e.message);
+  } finally {
+    busy = false;
   }
 }
 
@@ -1589,6 +1602,11 @@ function renderSteamPage() {
     });
     $("stOverview").appendChild(cta);
     renderOtherPlatforms();   // Steam 没有不等于 Epic/GOG 也没有
+    $("steamView").querySelectorAll("[data-reveal]").forEach(b =>
+      b.addEventListener("click", async e => {
+        e.stopPropagation();
+        await revealPath(b.dataset.reveal);
+      }));
     return;
   }
 
@@ -1873,7 +1891,7 @@ function renderOtherPlatforms() {
             <span class="fsize">${esc(g.size_h)}${g.exists ? `<span class="ract"><button class="tiny ghost" data-reveal="${esc(g.path)}">${t("part.open","打开")}</button></span>` : ""}</span>
           </div>
           <div class="vtop" style="margin:4px 0 0">
-            <span class="vcat">${t("st.recSizeAt","{label} · 位于 {v}").replace("{label}", esc(label)).replace("{v}", esc(g.library || ""))}${
+            <span class="vcat">${t("st.platRecSizeAt","{label} · 位于 {v}").replace("{label}", esc(label)).replace("{v}", esc(g.library || ""))}${
               g.exists ? "" : ` · <span class="stale">${t("st.missing","目录不存在")}</span>`}</span>
           </div>
         </div>`).join("");
@@ -2128,15 +2146,18 @@ function renderHistory() {
 }
 
 /* 二轮审计方向 1：清理记录明细弹窗 —— 逐项可读表格，回答「到底删没删某个文件夹」 */
+let _modalSeq = 0;
 async function openHistoryDetail(timeStr) {
+  const mSeq = ++_modalSeq;
   $("modal").innerHTML = `<h2>${t("hist.detailTitle2", "清理明细")}</h2>
-    <div class="mbody"><div class="empty"><span class="spin"></span>${t("dup.loading","正在检查重复文件…")}</div></div>`;
+    <div class="mbody"><div class="empty"><span class="spin"></span>${t("hist.loading","正在加载清理明细…")}</div></div>`;
   $("mask").classList.add("on");
   let e;
   try {
     const hist = await apiJSON(`${API}/__oc__/history`);
     e = (Array.isArray(hist) ? hist : []).find(x => x.time === timeStr);
   } catch (err) { e = { error: String(err) }; }
+  if (mSeq !== _modalSeq || !$("mask").classList.contains("on")) return;
   const rows = (e && e.results || []);
   const tr = v => v ? `<span style="color:var(--ok-fg)">${t("hist.toTrash", "回收站")}</span>` : "";
   $("modal").innerHTML = `<h2>${t("hist.detailTitle2", "清理明细")}
@@ -2161,13 +2182,20 @@ async function openHistoryDetail(timeStr) {
   if (expBtn) expBtn.addEventListener("click", () => exportReceipt(timeStr));
   [...document.querySelectorAll("#modal .hd-rest")].forEach(a =>
     a.addEventListener("click", async () => {
-      const rr = await apiJSON(`${API}/__oc__/recycle-restore`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paths: [a.dataset.p] }) });
-      const r0 = (rr.results || [])[0] || {};
-      toast(r0.ok ? t("hist.restored", "已还原到原位")
-                  : (r0.error || "还原失败"));
-      if (r0.ok) openHistoryDetail(timeStr);
+      a.disabled = true;
+      try {
+        const rr = await apiJSON(`${API}/__oc__/recycle-restore`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ paths: [a.dataset.p] }) });
+        const r0 = (rr.results || [])[0] || {};
+        toast(r0.ok ? t("hist.restored", "已还原到原位")
+                    : (r0.error || t("hist.restoreFail", "还原失败")));
+        if (r0.ok) openHistoryDetail(timeStr);
+        else a.disabled = false;
+      } catch (err) {
+        a.disabled = false;
+        toast(t("hist.restoreFail", "还原失败") + "：" + err.message);
+      }
     }));
 }
 
@@ -2312,6 +2340,7 @@ function _focusSafeModalControl() {
   if (f) f.focus();
 }
 function closeModal() {
+  ++_modalSeq;
   $("mask").classList.remove("on");
   if (_lastModalTrigger && typeof _lastModalTrigger.focus === "function") {
     try { _lastModalTrigger.focus(); } catch (_) {}
@@ -2331,7 +2360,7 @@ new MutationObserver(() => {
   if ($("mask").classList.contains("on")) _focusSafeModalControl();
 }).observe($("modal"), { childList: true });
 document.addEventListener("keydown", e => {
-  if (e.key !== "Tab" || !$("mask").classList.contains("on")) return;
+  if (e.key !== "Tab" || !$("mask").classList.contains("on") || $("dlgMask")?.classList.contains("on")) return;
   const f = [...$("modal").querySelectorAll("button, [href], input, select, textarea")]
     .filter(x => !x.disabled && x.offsetParent !== null);
   if (!f.length) return;
@@ -2546,12 +2575,16 @@ async function doClean() {
     }
     STATE.stats = data.stats;
     loadDiskTrend();           // 清理后空间变了，趋势里的「今天」要更新
+    selected.clear();
+    subSel = {};
     selPaths.clear();        // 已清理的路径勾选作废；树数字已过期，界面会提示
     _bfSelPaths.clear();
     _dupSelPaths.clear();
     if (fsScanDrive === drive) fsAbort?.abort();
     dirtyScanDrives.add(drive);
     FS_CACHE.delete(drive);  // 清理后磁盘内容变了，缓存的扫描结果一并作废
+    updateFooter();
+    renderRules();
     // 包含关系去重的如实提示：外层项被跳过、只清了最小项
     if (Array.isArray(data.merged) && data.merged.length)
       toast(t("toast.merged","已合并 {n} 个包含外层的勾选项（只清理最小项）").replace("{n}", data.merged.length));
@@ -2731,6 +2764,7 @@ function showCleanResult(e, stats, t0, title) {
       const rr = await apiJSON(`${API}/__oc__/clean?lang=${langParam()}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ..._lastCleanReq, trash: false }) });
+      if (!rr || rr.error) throw new Error(rr?.error || t("clean.fail", "清理失败"));
       showCleanResult(rr.entry || rr, rr.stats || {}, Date.now(),
         t("clean.done", "清理完成"));
     } catch (e0) { toast(String(e0)); pr.disabled = false;
@@ -2868,7 +2902,7 @@ async function findLockHolders(bad, btn) {
   try {
     const r = await fetch(`${API}/__oc__/locks`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths })
+      body: JSON.stringify({ paths: uniq })
     });
     const d = await r.json();
     if (d.error) throw new Error(d.error);
@@ -3035,7 +3069,7 @@ function switchView(name) {
     ++_anSeq;
     JM_BATCH = null;
     $("analysisStage").replaceChildren();
-    $("mask").classList.remove("on");
+    if ($("mask").classList.contains("on")) closeModal();
   }
   $("fullView").style.display = name === "full" ? "flex" : "none";
   $("steamView").style.display = name === "steam" ? "flex" : "none";
@@ -3257,7 +3291,17 @@ async function startFullScan(forceRescan = false) {
     requestAnimationFrame(() =>
       drawDiskTrend());  // 组件槽图表延一帧：扫描完成的长任务分两帧，不卡滚动
   } catch (e) {
-    if (ac.signal.aborted) return;   // 被换盘作废：界面已交给新扫描，静默退出
+    if (ac.signal.aborted) {
+      // 若无新扫描接管（如清理主动中止了当前扫描），复位扫描占位动画防止卡死与 Esc 误拦
+      if (fsAbort === ac) {
+        $("fsOverview").innerHTML =
+          '<div class="empty" style="margin:0">' + t("fs.stale1","刚删除了内容，占用树已作废。") +
+          t("fs.stale2","点工具栏「全盘扫描本盘」重新扫描。") + '</div>';
+        $("fsChart").innerHTML = "";
+        $("fsModes").innerHTML = "";
+      }
+      return;
+    }
     $("fsOverview").innerHTML =
       `<div class="errline">${t("fs.scanFail","磁盘概览扫描失败：")}${esc(e.message)}</div>` +
       '<div style="color:var(--dim2);font-size:12px;margin-top:8px">' +
@@ -3381,6 +3425,7 @@ function fsUniqueNodes() {
 
 
 function renderOverview() {
+  if (!FS) return;
   // 所有导航路径（下钻/返回/换盘/重扫）都会经过这里 —— 隐藏项合并行的
   // 展开状态在这里复位；agg 行自己的展开/收起只调 renderChart，不受影响。
   hiddenAggOpen = false;
@@ -3393,7 +3438,7 @@ function renderOverview() {
   const cleanSum = uniqueNodes.filter(n => n.cleanable).reduce((a, n) => a + n.size, 0);
   const keepSum = uniqueNodes.filter(n => !n.cleanable && n.recognized).reduce((a, n) => a + n.size, 0);
   const unkSum = uniqueNodes.filter(n => !n.recognized).reduce((a, n) => a + n.size, 0);
-  const mix = Math.max(keepSum + unkSum, 1);
+  const mix = Math.max(cleanSum + keepSum + unkSum, 1);
 
   // 面板头部行不再带「N 个节点」（2026-11-03）：设计约束该数字显得繁杂，
   // 体量信息「本次扫到」一格已足够。
@@ -3529,8 +3574,10 @@ async function fsDrill(node) {
       $("fsChart").innerHTML = '<div class="loading" style="margin:0">' +
         `<span class="spin"></span>${t("fs.noWiztreeOnTheFly","未启用 WizTree 加速，正在现场扫描该目录（可能需要几秒）…")}</div>`;
     }
+    const targetFs = FS;
     await loadSubLevel(node);
-    const got = !!(FS.kids && FS.kids[key] && FS.kids[key].length);
+    if (FS !== targetFs) return;
+    const got = !!(FS && FS.kids && FS.kids[key] && FS.kids[key].length);
     if (!got) {
       // 拉不到子项（空目录/无权限）：恢复原层级栈并弹详情，别让用户面对空层发愣
       fsStack = prevStack;
@@ -3545,30 +3592,33 @@ async function fsDrill(node) {
 
 /** 按需拉取某一层的子项，合并进 FS.nodes/FS.kids，使下钻不受树深限制。 */
 async function loadSubLevel(node) {
+  const targetFs = FS;
+  if (!targetFs) return;
   const key = normKey(node.path);
-  if (FS.kids && FS.kids[key] && FS.kids[key].length) return;
+  if (targetFs.kids && targetFs.kids[key] && targetFs.kids[key].length) return;
   try {
     const res = await fetch(`${API}/__oc__/subdirs?drive=${
-      encodeURIComponent(FS.drive || "")}&path=${
+      encodeURIComponent(targetFs.drive || "")}&path=${
       encodeURIComponent(node.path)}&limit=400&lang=${langParam()}`);
     const r = await res.json();
-    if (r.error || !(r.children || []).length) return;
+    if (FS !== targetFs || r.error || !(r.children || []).length) return;
     const added = r.children.map(c => ({
-      ...c, id: FS.nodes.length + Math.random(),
+      ...c, id: targetFs.nodes.length + Math.random(),
       parent: key, depth: node.depth + 1,
       size_h: c.size_h,
       has_children: !!c.can_drill,
     }));
-    FS.nodes = FS.nodes.concat(added);
+    targetFs.nodes = targetFs.nodes.concat(added);
     added.forEach(n => {
       const k = String(n.parent || "").toLowerCase();
-      if (!FS.kids[k]) FS.kids[k] = [];
-      FS.kids[k].push(n);
+      if (!targetFs.kids[k]) targetFs.kids[k] = [];
+      targetFs.kids[k].push(n);
     });
   } catch (e) { /* 拉不到就保持空层，界面会说明 */ }
 }
 
 function renderChart() {
+  if (!FS) return;
   const parts = fsLayerParts();
   const here = parts.vis;
   // 顶层 vs 全盘最大重合检测：盘根层级上，
@@ -3751,8 +3801,9 @@ function renderChart() {
     const cls = "c-" + (kind === "unk" ? "unknown" : kind);
     const badgeText = it.badge_label
       || (!it.recognized ? t("badge.unk","未识别") : (it.cleanable ? t("badge.clean","可清理") : t("badge.keep","建议保留")));
-    const badge = `<span class="vbadge ${kind}"${it.custom_color
-      ? ` style="background:${esc(it.custom_color)};border-color:${esc(it.custom_color)};color:#fff"`
+    const safeColor = (typeof it.custom_color === "string" && /^#[0-9a-fA-F]{6}$/.test(it.custom_color)) ? it.custom_color : "";
+    const badge = `<span class="vbadge ${kind}"${safeColor
+      ? ` style="background:${safeColor};border-color:${safeColor};color:#fff"`
       : ""}>${esc(badgeText)}</span>`;
     const pinBadge = it.pinned
       ? `<span class="vbadge clean" title="${t("fs.pinnedTitle","已提级：固定显示在排行顶层，右键可取消")}">${t("fs.pinned","已提级")}</span>` : "";
@@ -3790,7 +3841,7 @@ function renderChart() {
     <div class="vrow-wrap${it.hidden_agg ? " hagg" : ""}${it.hid_member ? " hidm" : ""}" data-path="${esc(it.path)}"${(it.hidden_group || it.hidden_agg) ? ' data-synth="1"' : ""}>
       <div class="vrow ${cls}" data-i="${idx}" data-can-drill="${drillable ? 1 : 0}">
         <div class="vtop">
-          ${canCheck ? `<input type="checkbox" class="rowsel" data-path="${esc(it.path)}"${it.target_id ? ` data-tid="${esc(it.target_id)}"` : ""}${rowChecked ? " checked" : ""} title="${t("fs.tickTitle","勾选这项参与清理")}">` : ""}
+          ${canCheck ? `<input type="checkbox" class="rowsel" data-path="${esc(it.path)}" data-clean="${it.cleanable ? 1 : 0}"${it.target_id ? ` data-tid="${esc(it.target_id)}"` : ""}${rowChecked ? " checked" : ""} title="${t("fs.tickTitle","勾选这项参与清理")}">` : ""}
           ${drillable && !it.hidden_group && !it.hidden_agg ? `<button class="tiny ghost expinline" data-tree="${idx}" title="${t("sub.expandTitle","就地展开查看子目录")}">${t("sub.expand","展开 ▾")}</button>` : ""}
           <span class="fname">${esc(it.name)}${it.hidden_agg ? t("fs.hiddenAggCount","（{n} 项）").replace("{n}", it.agg_count) : ""}${badge}${pinBadge}${exBadge}${
             it.hidden_agg ? `<span class="vagg">${hiddenAggOpen ? t("sub.collapse","收起 ▴") : t("sub.expand","展开 ▾")}</span>`
@@ -3800,7 +3851,7 @@ function renderChart() {
           ${!it.hidden_agg ? `<button class="tiny ghost rowinfo" data-info="${idx}">${t("fs.detailBtn","详情")}</button>` : ""}
           <span class="fsize">${fmt(it.size)}</span>
         </div>
-        <div class="vtrack"><i class="vfill" style="width:${w}%${it.custom_color ? `;background:${esc(it.custom_color)}` : ""}"></i></div>
+        <div class="vtrack"><i class="vfill" style="width:${w}%${safeColor ? `;background:${safeColor}` : ""}"></i></div>
         <div class="vtop vdesc" style="margin:5px 0 0">
           <span class="vcat">${it.hidden_agg ? esc(t("fs.hiddenAggDesc","资源管理器默认不显示的项，点击展开逐项查看"))
             : `${midName ? esc(midName) + " · " : ""}${it.category ? esc(catLabel(it.category)) : ""}${
@@ -4506,7 +4557,7 @@ function confirmDeleteGame(it, plat) {
         closeModal();
         if (r.ok) {
           FS = null;                 // 树是删除前扫的，作废
-          if (view === "steam") { loadSteam(); renderSteamPage(); }
+          if (view === "steam") { STEAM = null; GAMES = null; loadSteam(true); }
           else {
             // 扫描概览常驻：清掉旧树并如实告知数字已过期
             // （HTML 标签在拼接处闭合，不混进词条 —— 词条只装纯文本）
@@ -4518,7 +4569,7 @@ function confirmDeleteGame(it, plat) {
           }
           toast(t("toast.deleted","已删除 {n}，释放 {v}").replace("{n}", r.name).replace("{v}", r.freed_h));
         } else if (r.freed > 0 && view === "steam") {
-          loadSteam();               // 残留目录部分删除后体积变了，刷新列表
+          STEAM = null; GAMES = null; loadSteam(true);  // 残留目录部分删除后体积变了，刷新列表
         }
       });
     } catch (e) {
@@ -4648,6 +4699,7 @@ function bindPartReveal() {
 }
 
 async function showPartition(it) {
+  const mSeq = ++_modalSeq;
   const foot = `<button id="dBack" class="ghost">${t("part.back","返回")}</button>
     <button id="dClose2" class="primary">${t("det.ok","知道了")}</button>`;
   $("modal").innerHTML = `
@@ -4670,9 +4722,10 @@ async function showPartition(it) {
   let r = null;
   try {
     const res = await fetch(`${API}/__oc__/subdirs?drive=${
-      encodeURIComponent(FS.drive || "")}&path=${encodeURIComponent(it.path)}&limit=400&lang=${langParam()}`);
+      encodeURIComponent(FS?.drive || drive || "")}&path=${encodeURIComponent(it.path)}&limit=400&lang=${langParam()}`);
     r = await res.json();
   } catch (e) { /* 落到下面的 partition 兜底 */ }
+  if (mSeq !== _modalSeq || !$("mask").classList.contains("on")) return;
   if (r && !r.error && ["wiztree", "mft", "parallel"].includes(r.engine) && (r.children || []).length) {
     renderSubdirList(it, r);
     bindPartReveal();
@@ -4684,10 +4737,12 @@ async function showPartition(it) {
       encodeURIComponent(it.path)}&lang=${langParam()}`);
     r = await res.json();
   } catch (e) {
+    if (mSeq !== _modalSeq || !$("pBody")) return;
     $("pBody").innerHTML = `<div class="dadv no"><b>${t("part.fail","分析失败")}</b><br>${
       esc(String(e))}</div>`;
     return;
   }
+  if (mSeq !== _modalSeq || !$("pBody")) return;
   if (r.error) {
     $("pBody").innerHTML = `<div class="dadv no"><b>${t("part.cantAnalyze","没法分析这个目录")}</b><br>${
       esc(r.error)}</div>`;
@@ -4763,7 +4818,8 @@ function applyFsMinValue(val) {
   if (![...sel.options].some(o => o.value === s)) {
     const opt = document.createElement("option");
     opt.value = s;
-    opt.textContent = lang === "en" ? `Filter: <${s} MB` : `过滤：<${s} MB`;
+    opt.dataset.customMin = s;
+    opt.textContent = i18nLocale() === "en" ? `Filter: <${s} MB` : `过滤：<${s} MB`;
     const customOpt = [...sel.options].find(o => o.value === "custom");
     sel.insertBefore(opt, customOpt || null);
   }
@@ -5359,7 +5415,9 @@ const AN_TOOLS = [
   ["slim", () => t("btn.sysSlim", "系统瘦身"), openSysSlim],
 ];
 let _anObserverBound = false;
+let _anTool = "big";
 function openAnalysis(tool) {
+  _anTool = tool || "big";
   switchView("analysis");
   if (!_anObserverBound) {
     _anObserverBound = true;
@@ -5550,6 +5608,8 @@ async function openJunctionMove() {
   const others = (STATE.drives || []).filter(d => !d.is_system)
     .map(d => d.letter);
   if (JM_BATCH && JM_BATCH.length) {
+    const srcDrives = new Set(JM_BATCH.map(x0 => String(x0.p || "").slice(0, 1).toUpperCase()).filter(Boolean));
+    const batchTargets = (STATE.drives || []).map(d => d.letter).filter(l => !srcDrives.has(String(l).toUpperCase()));
     // 批量模式：勾选的多个目录整体迁到目标根目录下（同名子目录）
     $("analysisStage").innerHTML = `<h2>${t("jm.batchTitle", "批量搬家（{n} 个目录）")
         .replace("{n}", JM_BATCH.length)}</h2>
@@ -5566,12 +5626,14 @@ async function openJunctionMove() {
           }).join("");
         })()}</div>
         <div class="d"><label>${t("jm.drive", "目标盘：")}</label>
-          <select id="jmDrive" style="width:100%">${others.map(d0 => `<option>${d0}:</option>`).join("")}</select></div>
+          <select id="jmDrive" style="width:100%"${batchTargets.length ? "" : " disabled"}>${batchTargets.length
+            ? batchTargets.map(d0 => `<option>${d0}:</option>`).join("")
+            : `<option value="">${t("jm.noDrive", "未发现其他本地盘")}</option>`}</select></div>
         <div class="d"><label>${t("jm.sub", "目标子文件夹（可选，自动创建）：")}</label>
           <input type="text" id="jmSub" style="width:100%" placeholder="${t("jm.subPh", "留空 = 迁到目标盘根目录下")}"></div>
         <div class="d hint">${t("jm.warn","请先关闭相关程序。目标目录必须是新目录，复制后会逐个核对文件。")}</div>
         <div style="text-align:right;padding-top:10px">
-          <button class="go" id="jmGo">${t("jm.go", "开始批量搬家")}</button>
+          <button class="go" id="jmGo"${batchTargets.length ? "" : " disabled"}>${t("jm.go", "开始批量搬家")}</button>
           <button class="tiny" id="jmClose">${t("cc.close", "关闭")}</button></div></div>`;
     $("jmClose").onclick = showFullView;
     $("jmGo").addEventListener("click", async () => {
@@ -5586,8 +5648,8 @@ async function openJunctionMove() {
       let stopping = false;
       stop.onclick = () => { stopping = true; stop.disabled = true; };
       $("jmDrive").disabled = $("jmSub").disabled = true;
-        const sub = (($("jmSub") || {}).value || "").trim()
-          .replace(/^\\+|\\+$/g, "");
+      const sub = (($("jmSub") || {}).value || "").trim()
+        .replace(/^\\+|\\+$/g, "");
       for (const src of paths) {
         if (stopping || _anSeq !== anSeq) break;
         btn.textContent = (results.length + 1) + "/" + paths.length + " · "
@@ -5597,10 +5659,19 @@ async function openJunctionMove() {
         const r0 = await apiJSON(`${API}/__oc__/junction-move`, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ src, dst }) }).catch(e => ({ error: String(e) }));
-        results.push({ src, ok: !r0.error, err: r0.error || r0.note || "",
+        const okOne = !r0.error;
+        results.push({ src, ok: okOne, err: r0.error || r0.note || "",
                        files: r0.files || 0 });
+        if (okOne) {
+          selPaths.delete(src);
+          const sDrv = String(src || "").slice(0, 1).toUpperCase();
+          if (sDrv) { FS_CACHE.delete(sDrv); dirtyScanDrives.add(sDrv); }
+          const tDrv = String(drv || "").slice(0, 1).toUpperCase();
+          if (tDrv) { FS_CACHE.delete(tDrv); dirtyScanDrives.add(tDrv); }
+        }
         if (r0.error) break;
       }
+      updateFooter();
       if (_anSeq === anSeq) JM_BATCH = null;
       const okN = results.filter(r0 => r0.ok).length;
       toast(t("jm.batchDone", "迁移成功 {ok}/{total}，未执行 {left}")
@@ -6058,6 +6129,17 @@ async function openDownloadsAdvice() {
       .replace("{cats}", (rr.by_category || []).join("、")));
     if (_anSeq === anSeq) openDownloadsAdvice();
   });
+  const doUndoDownloads = async () => {
+    const undoBtn = $("dlUndo");
+    if (undoBtn) { undoBtn.disabled = true; undoBtn.textContent = t("dl.undoing", "撤销中…"); }
+    const rr = await apiJSON(`${API}/__oc__/downloads-archive/undo`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    }).catch(e => ({ error: String(e) }));
+    const undoErr = rr.error || (!rr.ok && (rr.errors || []).join("；"));
+    toast(undoErr || t("dl.undone", "已撤销最近一次归档（{n} 个文件移回顶层）")
+      .replace("{n}", rr.restored));
+    if (view === "analysis" && _anTool === "dl") openDownloadsAdvice();
+  };
   $("dlArc").addEventListener("click", async () => {
     if (!(await uiConfirm(t("dl.arcConfirm", "把下载目录顶层的全部文件按类型移入分类子文件夹？（可在弹窗里一键撤销）")))) return;
     $("dlArc").disabled = true; $("dlArc").textContent = t("dl.archiving", "归档中…");
@@ -6069,20 +6151,11 @@ async function openDownloadsAdvice() {
     } else {
       toast(t("dl.arcDone", "已归档 {n} 个文件到 {cats}")
         .replace("{n}", rr.moved).replace("{cats}", (rr.by_category || []).join("、")),
-        rr.moved > 0 ? { label: t("dl.undoBtn", "撤销归档"), onClick: () => $("dlUndo")?.click() } : null);
+        rr.moved > 0 ? { label: t("dl.undoBtn", "撤销归档"), onClick: doUndoDownloads } : null);
     }
     if (_anSeq === anSeq) openDownloadsAdvice();
   });
-  $("dlUndo").addEventListener("click", async () => {
-    $("dlUndo").disabled = true; $("dlUndo").textContent = t("dl.undoing", "撤销中…");
-    const rr = await apiJSON(`${API}/__oc__/downloads-archive/undo`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
-    }).catch(e => ({ error: String(e) }));
-    const undoErr = rr.error || (!rr.ok && (rr.errors || []).join("；"));
-    toast(undoErr || t("dl.undone", "已撤销最近一次归档（{n} 个文件移回顶层）")
-      .replace("{n}", rr.restored));
-    if (_anSeq === anSeq) openDownloadsAdvice();
-  });
+  $("dlUndo").addEventListener("click", doUndoDownloads);
   if (dlGo) dlGo.addEventListener("click", async () => {
     const picked = [...document.querySelectorAll("#analysisStage .dlChk:checked")]
       .filter(x => x.dataset.dir !== "1").map(x => x.dataset.p);
@@ -6297,7 +6370,7 @@ $("btnAll").addEventListener("click", () => {
     const s = SCAN[t.id];
     if (s && !s.missing && !s.error && t.cleanable !== false) selected.add(t.id);
   });
-  document.querySelectorAll("#fsChart .rowsel").forEach(cb => {
+  document.querySelectorAll('#fsChart .rowsel[data-clean="1"]').forEach(cb => {
     cb.checked = true;
     const tid = cb.dataset.tid;
     if (tid && SCAN[tid]) selected.add(tid); else selPaths.add(cb.dataset.path);
@@ -6309,15 +6382,21 @@ $("btnNone").addEventListener("click", () => {
   selPaths.clear();
   _bfSelPaths.clear();
   _dupSelPaths.clear();
-  document.querySelectorAll("#fsChart .rowsel").forEach(cb => { cb.checked = false; });
+  recycleSel.clear();
+  document.querySelectorAll("#fsChart .rowsel, #stOrphanBody .ock, #analysisStage .bfChk, #analysisStage .dupChk").forEach(cb => { cb.checked = false; });
   updateFooter();
+  renderRules();
 });
 $("btnClean").addEventListener("click", confirmDialog);
 $("btnMoveSel").addEventListener("click", () => {
-  JM_BATCH = [...selPaths].map(p0 => {
-    const n0 = (FS.nodes || []).find(n0 => n0.path === p0);
-    return { p: p0, s: (n0 && n0.size) || 0 };
-  });
+  const nodes = FS?.nodes || [];
+  JM_BATCH = [...selPaths]
+    .filter(p0 => !_bfSelPaths.has(p0) && !_dupSelPaths.has(p0))
+    .map(p0 => {
+      const n0 = nodes.find(x => x.path === p0);
+      if (n0 && n0.type === "file") return null;
+      return { p: p0, s: (n0 && n0.size) || 0 };
+    }).filter(Boolean);
   if (!JM_BATCH.length) { toast(t("jm.noneSel", "请先在占用排行勾选要搬家的目录")); return; }
   openAnalysis("jm");
 });
@@ -6370,8 +6449,10 @@ document.addEventListener("keydown", e => {
   if (tag === "input" || tag === "textarea" || tag === "select") return;
   if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
     const target = $("mask").classList.contains("on")
-      ? ($("bfFloor") || $("dupExt") || $("rcpQ"))
-      : (view === "steam" ? $("stFilter") : $("fsSearch"));
+      ? ($("rcpQ") || $("bfFloor") || $("dupExt"))
+      : view === "analysis"
+        ? ($("bfFloor") || $("dupExt") || $("rcpQ"))
+        : (view === "steam" ? $("stFilter") : $("fsSearch"));
     if (target && target.offsetParent !== null) {
       e.preventDefault();
       target.focus();
@@ -6420,15 +6501,26 @@ $("btnCustomClear").addEventListener("click", async () => {
   if (!customPath) return;
   customPath = ""; $("customPath").value = "";
   selected.clear(); subSel = {}; SCAN = {};
-  await loadState(); await scan();
+  try {
+    if (await loadState() === false) return;
+    await scan();
+  } catch (e) {
+    toast(t("scan.fail","扫描失败：") + e.message);
+  }
 });
 $("customPath").addEventListener("keydown", e => { if (e.key === "Enter") $("btnCustom").click(); });
 
 $("scopeSel").addEventListener("change", async () => {
-  scope = $("scopeSel").value;
+  const wantScope = $("scopeSel").value;
+  scope = wantScope;
   selected.clear(); subSel = {}; SCAN = {};
-  await loadState(); await scan();
-  toast(scope === "drive" ? t("toast.scopeDrive","只显示 {n}: 盘专属项").replace("{n}", drive) : t("toast.scopeAll","显示当前盘 + 用户级缓存"));
+  try {
+    if (await loadState() === false || scope !== wantScope) return;
+    await scan();
+    if (scope === wantScope) toast(scope === "drive" ? t("toast.scopeDrive","只显示 {n}: 盘专属项").replace("{n}", drive) : t("toast.scopeAll","显示当前盘 + 用户级缓存"));
+  } catch (e) {
+    if (scope === wantScope) toast(t("scan.fail","扫描失败：") + e.message);
+  }
 });
 
 $("btnUnitAdd").addEventListener("click", async () => {
@@ -7234,7 +7326,7 @@ $("aiOut")?.addEventListener("click", async ev => {
   if (!k || !v) return;
   b.disabled = true;
   try {
-    await apiJSON(`${API}/__oc__/overrides/set`, {
+    const resOv = await apiJSON(`${API}/__oc__/overrides/set`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         id: k.toLowerCase(),
@@ -7246,6 +7338,7 @@ $("aiOut")?.addEventListener("click", async ev => {
         label_kind: v.cleanable ? "clean" : "keep",
       }),
     });
+    if (resOv?.error) throw new Error(resOv.error);
     b.textContent = t("ai.savedOv", "已保存");
     toast(t("ai.savedOv", "已保存"));
   } catch (e) {
@@ -7396,23 +7489,27 @@ function initTheme() {
 /** fetch + JSON 解析的统一入口。网络异常仍由调用方 try/catch 处理 ——
     这里只收拢「取回再 .json()」这段样板，不吞错误。 */
 let _anSeq = 0;              // 分析工具时序号：切页签即递增，旧 fetch 结果作废
-// 展开▾（快照新增文件/重复组）modal 级事件委托：脚本加载即绑定一次——
-// modal 元素持久，子内容重绘不影响；此前绑在工具函数里导致「未打开过
-// 快照页签时重复组的展开▾ 完全失效」。
-document.getElementById("modal").addEventListener("click", e0 => {
-  const btn0 = e0.target.closest(".nfexp,.dupexp,.bfexp");
-  if (!btn0) return;
-  const kids0 = btn0.classList.contains("nfexp")
-    ? document.getElementById("nfk" + btn0.dataset.nf)
-    : btn0.classList.contains("bfexp")
-      ? document.getElementById("bfk" + btn0.dataset.i)
-      : document.getElementById("dupk" + btn0.dataset.i);
-  if (!kids0) return;
-  const open0 = kids0.style.display !== "none";
-  kids0.style.display = open0 ? "none" : "";
-  btn0.textContent = open0 ? t("sub.expand", "展开 ▾") : t("sub.collapse", "收起 ▴");
-  if (!open0) kids0.scrollIntoView({ block: "nearest" });
-});
+// 展开▾（大文件排行 / 重复组 / 快照新增文件）事件委托：
+// 同时绑定 #analysisStage（分析中心主容器）与 #modal（兼容弹窗），修复 v2.20 容器迁移后展开按钮失效。
+function _bindExpanderDelegate(root) {
+  if (!root) return;
+  root.addEventListener("click", e0 => {
+    const btn0 = e0.target.closest(".nfexp,.dupexp,.bfexp");
+    if (!btn0) return;
+    const kids0 = btn0.classList.contains("nfexp")
+      ? document.getElementById("nfk" + btn0.dataset.nf)
+      : btn0.classList.contains("bfexp")
+        ? document.getElementById("bfk" + btn0.dataset.i)
+        : document.getElementById("dupk" + btn0.dataset.i);
+    if (!kids0) return;
+    const open0 = kids0.style.display !== "none";
+    kids0.style.display = open0 ? "none" : "";
+    btn0.textContent = open0 ? t("sub.expand", "展开 ▾") : t("sub.collapse", "收起 ▴");
+    if (!open0) kids0.scrollIntoView({ block: "nearest" });
+  });
+}
+_bindExpanderDelegate(document.getElementById("analysisStage"));
+_bindExpanderDelegate(document.getElementById("modal"));
 let _lastCleanReq = null;   // 最近一次清理的请求载荷（结果弹窗「永久删除」重试用）
 let _bfAllPaths = new Set();    // 大文件排行当前的全部文件路径
 let _bfSelPaths = new Set();    // 其中被勾选的（文件级清理走 delete-paths）
@@ -7430,7 +7527,11 @@ async function apiJSON(url, opts) {
     throw e;
   }
   _apiDownSince = 0;
-  return await r.json();
+  try {
+    return await r.json();
+  } catch (e) {
+    throw new Error(`HTTP ${r.status}`);
+  }
 }
 /* 一键提权/服务重启后：旧页面轮询探测，新服务起来即自动刷新接管
    （彻底放弃旧会话，不残留死页）。 */
