@@ -593,13 +593,10 @@ class Handler(BaseHTTPRequestHandler):
 
         # ---- 自动获取 WizTree 便携版（可选加速，不装到系统里）----
         if route == "/__oc__/wiztree/install":
-            if getattr(self.server, "wiz_busy", False):
-                return self._json({"error": "正在下载中，请稍候"}, 409)
-            self.server.wiz_busy = True
-            try:
+            with _core.try_op_lock(self.server) as locked:
+                if not locked:
+                    return self._json({"error": "已有清理、下载或维护任务在执行，请稍候"}, 409)
                 r = _core.acquire_wiztree()
-            finally:
-                self.server.wiz_busy = False
             return self._json({**r, "status": _core.wiztree_status()},
                               200 if r.get("ok") else 500)
 
@@ -1133,6 +1130,8 @@ class Handler(BaseHTTPRequestHandler):
                 entry["label_kind"] = body["label_kind"]
             if isinstance(body.get("color"), str) and re.fullmatch(r"#[0-9a-fA-F]{6}", body["color"]):
                 entry["color"] = body["color"].lower()
+            if _is_path_key:
+                oid = os.path.normpath(oid).lower()
             with _core._lock:  # P2-3：读-改-写串行化（防并发丢失更新）
                 data = _core.load_overrides()
                 if entry:
@@ -1144,9 +1143,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if route == "/__oc__/overrides/delete":
             oid = str(body.get("id") or "").strip()
+            oid_norm = os.path.normpath(oid).lower() if re.match(r"^[a-zA-Z]:\\", oid) else oid
             with _core._lock:  # P2-3：读-改-写串行化（防并发丢失更新）
                 data = _core.load_overrides()
                 data["targets"].pop(oid, None)
+                if oid_norm != oid:
+                    data["targets"].pop(oid_norm, None)
                 _core.save_overrides(data)
             return self._json({"targets": data["targets"]})
 
@@ -1550,7 +1552,9 @@ class Handler(BaseHTTPRequestHandler):
             custom_path = body.get("custom_path") or None
             targets = _core.build_targets(drive, custom_path)
             by_id = {t["id"]: t for t in targets}
-            selected = [by_id[i] for i in rule["ids"] if i in by_id]
+            selected = [by_id[i] for i in rule["ids"]
+                        if i in by_id and by_id[i].get("cleanable") is not False]
+            selected, _merged = _core.dedup_nested_targets(selected)
             if not selected:
                 return self._json({"error": "规则里的清理项在当前盘上都不再适用，"
                                             "请重新勾选后覆盖保存"}, 400)
@@ -1630,9 +1634,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True,
                                "packs": _core.load_packs(use_cache=False)["packs"]})
         if route == "/__oc__/packs/delete":
-            pid = str(body.get("id") or "")
-            f = _core.USER_PACKS_DIR / f"{os.path.basename(pid)}.json"
-            if not pid or not f.is_file():
+            pid = str(body.get("id") or "").strip()
+            if (not pid or not re.fullmatch(r"[A-Za-z0-9._-]{2,64}", pid)
+                    or ".." in pid or pid.lower() == "index"):
+                return self._json({"ok": False, "error": "无效的资源包 id"}, 400)
+            f = _core.USER_PACKS_DIR / f"{pid}.json"
+            if not f.is_file():
                 # 内置包不可删，只能停用 —— 删了会被下次更新又拉回来
                 return self._json({"ok": False,
                                    "error": "只能删除自己导入的包；内置包请用停用"},

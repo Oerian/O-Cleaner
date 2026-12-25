@@ -40,10 +40,14 @@ def _py_walk_files(path: str, strict: bool) -> tuple[int, int, bool]:
             continue
         for e in entries:
             try:
-                if e.is_file(follow_symlinks=False):
-                    total += e.stat(follow_symlinks=False).st_size
+                st = e.stat(follow_symlinks=False)
+                if getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    if stat.S_ISDIR(st.st_mode):
+                        continue
+                if stat.S_ISREG(st.st_mode):
+                    total += st.st_size
                     count += 1
-                elif e.is_dir(follow_symlinks=False):
+                elif stat.S_ISDIR(st.st_mode):
                     stack.append(e.path)
             except OSError:
                 if strict:

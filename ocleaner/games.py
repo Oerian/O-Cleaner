@@ -124,6 +124,11 @@ def _parse_vdf(text: str) -> dict:
         if c in " \t\r\n":
             i += 1
             continue
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
         if c == '"':
             i += 1
             buf = []
@@ -327,20 +332,24 @@ def discover_steam() -> dict:
     # 差异核对：库里存在但 Steam 清单里没有的游戏目录 ——
     # 卸载不干净留下的残留，是最值得回收的一类
     known = {os.path.normpath(g["path"]).lower() for g in games if g["path"]}
+    _steam_shared = {"steamworks shared", "steam controller configs"}
     orphans: list[dict] = []
     for lib in lib_list:
         common = os.path.join(lib["path"], "steamapps", "common")
         if not os.path.isdir(common):
             continue
         try:
-            for e in os.scandir(common):
-                if not e.is_dir(follow_symlinks=False):
-                    continue
-                if os.path.normpath(e.path).lower() in known:
-                    continue
-                orphans.append({"name": e.name, "path": e.path,
-                                "library": lib["path"], "size": 0,
-                                "size_h": "未测量"})
+            with os.scandir(common) as it:
+                for e in it:
+                    if not e.is_dir(follow_symlinks=False):
+                        continue
+                    if e.name.lower() in _steam_shared:
+                        continue
+                    if os.path.normpath(e.path).lower() in known:
+                        continue
+                    orphans.append({"name": e.name, "path": e.path,
+                                    "library": lib["path"], "size": 0,
+                                    "size_h": "未测量"})
         except OSError:
             continue
 
@@ -563,6 +572,31 @@ _ORPHAN_NAME_EXCLUDES = {"launcher", "launchers", "epic games launcher"}
 
 _ORPHAN_ROOTS_CACHE: dict = {"key": None, "roots": {}}
 
+_GENERIC_PARENT_NAMES = {
+    "program files", "program files (x86)", "programdata", "windows", "users",
+    "games", "game", "software", "apps", "app", "programs", "tools",
+    "downloads", "desktop", "documents", "public", "temp", "tmp",
+}
+
+
+def _is_dedicated_platform_root(plat: str, par: str) -> bool:
+    """判断目录是否可安全视作平台专属安装根（避免将 Program Files / D:\\Games 等公共目录当作单平台残留池）。"""
+    if not par or len(par) <= 3:
+        return False
+    low = os.path.normpath(par).lower().rstrip("\\")
+    parts = [p for p in low[3:].split("\\") if p]
+    if not parts:
+        return False
+    leaf = parts[-1]
+    kw = "epic" if plat == "epic" else "gog"
+    has_kw = (kw in leaf) or (len(parts) >= 2 and kw in parts[-2])
+    if parts[0] in ("windows", "users") and not has_kw:
+        return False
+    if leaf in _GENERIC_PARENT_NAMES and not has_kw:
+        return False
+    return True
+
+
 def platform_install_roots() -> dict[str, set[str]]:
     """Epic / GOG「安装位置的可能父目录」（小写归一化），60 秒缓存。
 
@@ -588,7 +622,7 @@ def platform_install_roots() -> dict[str, set[str]]:
                 g = _epic_game_from_manifest(d)
                 if g and os.path.isdir(g["path"]):
                     par = os.path.normpath(os.path.dirname(g["path"])).lower()
-                    if len(par) > 3:
+                    if _is_dedicated_platform_root("epic", par):
                         roots["epic"].add(par)
         except OSError:
             pass
@@ -612,7 +646,7 @@ def platform_install_roots() -> dict[str, set[str]]:
                         if (len(p) >= 4 and p[0].isalpha() and p[1] == ":"
                                 and p[2] in ("\\", "/") and os.path.isdir(p)):
                             par = os.path.normpath(os.path.dirname(os.path.normpath(p))).lower()
-                            if len(par) > 3:
+                            if _is_dedicated_platform_root("gog", par):
                                 roots["gog"].add(par)
                 finally:
                     winreg.CloseKey(k)
@@ -628,6 +662,11 @@ def _platform_orphans(plat: str, known_paths: list[str]) -> list[dict]:
     """平台安装根下的直接子目录中，不在已知游戏库记录里的 = 疑似残留。"""
     roots = platform_install_roots().get(plat) or set()
     known = {os.path.normpath(p).lower() for p in known_paths if p}
+    try:
+        all_dirs, _glibs = game_install_dirs()
+        known.update(all_dirs.keys())
+    except Exception:
+        pass
     try:
         for lib in load_game_libs():
             lp = str((lib or {}).get("path") or "").strip()

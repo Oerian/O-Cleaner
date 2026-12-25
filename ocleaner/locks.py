@@ -61,7 +61,7 @@ def probe_locked(path: str) -> dict:
     is_dir = os.path.isdir(path)
     out["kind"] = "dir" if is_dir else "file"
     ctypes, k32 = _lock_api()
-    access = _LOCK_LIST_DIRECTORY if is_dir else (_LOCK_GENERIC_READ | _LOCK_GENERIC_WRITE)
+    access = _LOCK_LIST_DIRECTORY if is_dir else _LOCK_GENERIC_READ
     flags = _LOCK_FLAG_BACKUP_SEMANTICS if is_dir else 0
     h = k32.CreateFileW(path, access, 0, None, _LOCK_OPEN_EXISTING, flags, None)
     if (not h) or h == ctypes.c_void_p(-1).value:
@@ -128,12 +128,71 @@ def find_lock_holders(paths: list) -> dict:
 
 
 _PROTECTED_PROCESS_NAMES = {
-    "system", "idle", "system idle process", "smss.exe", "csrss.exe",
-    "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe",
-    "svchost.exe", "dwm.exe", "explorer.exe", "conhost.exe",
-    "audiodg.exe", "fontdrvhost.exe", "sihost.exe", "taskmgr.exe",
-    "runtimebroker.exe", "searchindexer.exe",
+    "system", "idle", "system idle process", "registry", "memcompression",
+    "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe",
+    "lsass.exe", "lsaiso.exe", "svchost.exe", "dwm.exe", "explorer.exe",
+    "conhost.exe", "audiodg.exe", "fontdrvhost.exe", "sihost.exe", "taskmgr.exe",
+    "runtimebroker.exe", "searchindexer.exe", "searchhost.exe",
+    "shellexperiencehost.exe", "startmenuexperiencehost.exe",
+    "msmpeng.exe", "securityhealthservice.exe",
 }
+
+
+def _ancestor_pids(start_pid: int) -> set[int]:
+    """收集从自身向上的全部祖先 PID，防止误杀启动链上的宿主进程。"""
+    anc = {start_pid, os.getppid()}
+    if not _core.IS_WINDOWS:
+        return anc
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_void_p),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        k32.Process32FirstW.restype = wintypes.BOOL
+        k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        k32.Process32NextW.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+        if snap and snap != ctypes.c_void_p(-1).value:
+            try:
+                pe = _PROCESSENTRY32W()
+                pe.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+                parent_of: dict[int, int] = {}
+                if k32.Process32FirstW(snap, ctypes.byref(pe)):
+                    while True:
+                        parent_of[int(pe.th32ProcessID)] = int(pe.th32ParentProcessID)
+                        if not k32.Process32NextW(snap, ctypes.byref(pe)):
+                            break
+                cur = start_pid
+                for _ in range(32):
+                    par = parent_of.get(cur, 0)
+                    if par <= 4 or par in anc:
+                        break
+                    anc.add(par)
+                    cur = par
+            finally:
+                k32.CloseHandle(snap)
+    except Exception:
+        pass
+    return anc
 
 
 def _pid_process_name(pid: int) -> str:
@@ -161,7 +220,7 @@ def stop_lock_processes(pids: list) -> dict:
         return {"ok": False, "error": "进程停止仅支持 Windows",
                 "stopped": [], "skipped": [], "failed": []}
     self_pid = os.getpid()
-    parent_pid = os.getppid()
+    protected_pids = _ancestor_pids(self_pid)
     stopped: list[dict] = []
     skipped: list[dict] = []
     failed: list[dict] = []
@@ -174,7 +233,7 @@ def stop_lock_processes(pids: list) -> dict:
         if pid in seen:
             continue
         seen.add(pid)
-        if pid <= 4 or pid == self_pid or pid == parent_pid:
+        if pid <= 4 or pid in protected_pids:
             skipped.append({"pid": pid, "name": "", "reason": "系统或本工具自身进程禁止结束"})
             continue
         pname = _pid_process_name(pid)
@@ -186,7 +245,7 @@ def stop_lock_processes(pids: list) -> dict:
             continue
         try:
             r = subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                ["taskkill", "/PID", str(pid), "/F"],
                 capture_output=True, text=True, timeout=10,
                 creationflags=_core.CREATE_NO_WINDOW,
             )

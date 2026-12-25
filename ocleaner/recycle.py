@@ -22,9 +22,32 @@ import ocleaner.core as _core
 def _recycle_capacity_bytes(drive_root: str) -> int:
     """该盘回收站的剩余可用容量（字节）。NukeOnDelete=1 或非固定盘返回 0。"""
     import winreg
+
+    def _rb_used(r: str) -> int:
+        try:
+            class _SHQUERYRBINFO(ctypes.Structure):
+                _fields_ = [("cbSize", ctypes.c_uint32),
+                            ("i64Size", ctypes.c_int64),
+                            ("i64NumItems", ctypes.c_int64)]
+            s32 = ctypes.WinDLL("shell32", use_last_error=True)
+            info = _SHQUERYRBINFO(cbSize=ctypes.sizeof(_SHQUERYRBINFO))
+            if s32.SHQueryRecycleBinW(ctypes.c_wchar_p(r), ctypes.byref(info)) == 0:
+                return max(0, int(info.i64Size))
+        except Exception:
+            pass
+        return 0
+
+    root = drive_root if drive_root.endswith("\\") else drive_root + "\\"
     try:
+        for pol_hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(pol_hive, r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer") as pk:
+                    no_rb, _ = winreg.QueryValueEx(pk, "NoRecycleFiles")
+                    if int(no_rb) != 0:
+                        return 0
+            except OSError:
+                pass
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        root = drive_root if drive_root.endswith("\\") else drive_root + "\\"
         # 仅固定本地磁盘（DRIVE_FIXED == 3）有完整回收站语义；U 盘/网络盘会静默永久删除
         if k32.GetDriveTypeW(ctypes.c_wchar_p(root)) != 3:
             return 0
@@ -46,32 +69,24 @@ def _recycle_capacity_bytes(drive_root: str) -> int:
                 mb, _ = winreg.QueryValueEx(k, "MaxCapacity")
                 if isinstance(mb, int) and mb > 0:
                     cap = mb * 1024 * 1024
-                    try:
-                        class _SHQUERYRBINFO(ctypes.Structure):
-                            _fields_ = [("cbSize", ctypes.c_uint32),
-                                        ("i64Size", ctypes.c_int64),
-                                        ("i64NumItems", ctypes.c_int64)]
-                        s32 = ctypes.WinDLL("shell32", use_last_error=True)
-                        info = _SHQUERYRBINFO(cbSize=ctypes.sizeof(_SHQUERYRBINFO))
-                        if s32.SHQueryRecycleBinW(ctypes.c_wchar_p(root), ctypes.byref(info)) == 0:
-                            return max(0, cap - max(0, info.i64Size))
-                    except Exception:
-                        pass
-                    return cap
+                    return max(0, cap - _rb_used(root))
     except OSError:
         pass
     try:
-        return int(shutil.disk_usage(drive_root).total * 0.05)
+        total = shutil.disk_usage(drive_root).total
+        gb40 = 40 * 1024 * 1024 * 1024
+        est = int(min(total, gb40) * 0.10 + max(0, total - gb40) * 0.05)
+        return max(0, est - _rb_used(root))
     except OSError:
         return 2 * 1024 * 1024 * 1024   # 兜底 2 GB
 
 
-def _parse_i_file(ipath: str):
-    """解析一个 $I 元数据文件 -> (原始路径, 字节数, 配对的 $R 路径)。
+def _parse_i_file_ex(ipath: str):
+    """解析一个 $I 元数据文件 -> (原始路径, 字节数, 配对的 $R 路径, 删除时间戳 FILETIME)。
     解析不了（损坏/未知版本）返回 None，调用方跳过。"""
     try:
         with open(ipath, "rb") as f:
-            data = f.read(2048)
+            data = f.read(28 + 2048 * 2)
     except OSError:
         return None
     if len(data) < 24:
@@ -79,6 +94,7 @@ def _parse_i_file(ipath: str):
     try:
         ver = struct.unpack_from("<q", data, 0)[0]
         size = struct.unpack_from("<q", data, 8)[0]
+        del_ts = struct.unpack_from("<q", data, 16)[0]
     except struct.error:
         return None
     if ver == 2:
@@ -88,7 +104,7 @@ def _parse_i_file(ipath: str):
             (nlen,) = struct.unpack_from("<i", data, 24)
         except struct.error:
             return None
-        if nlen <= 0 or nlen > 2048:
+        if nlen <= 0 or nlen > 2048 or len(data) < 28 + nlen * 2:
             return None
         name = data[28:28 + nlen * 2].decode("utf-16le", "ignore").rstrip("\x00")
     elif ver == 1:
@@ -98,7 +114,13 @@ def _parse_i_file(ipath: str):
     if not name:
         return None
     rpath = os.path.join(os.path.dirname(ipath), "$R" + os.path.basename(ipath)[2:])
-    return name, max(0, size), rpath
+    return name, max(0, size), rpath, del_ts
+
+
+def _parse_i_file(ipath: str):
+    """解析一个 $I 元数据文件 -> (原始路径, 字节数, 配对的 $R 路径)。"""
+    info = _parse_i_file_ex(ipath)
+    return info[:3] if info else None
 
 
 def _recycle_entries(letter: str) -> list:
@@ -107,7 +129,11 @@ def _recycle_entries(letter: str) -> list:
     out = []
     if not os.path.isdir(root):
         return out
-    for sid in os.listdir(root):
+    try:
+        sids = os.listdir(root)
+    except OSError:
+        return out
+    for sid in sids:
         siddir = os.path.join(root, sid)
         if not os.path.isdir(siddir):
             continue
@@ -119,10 +145,10 @@ def _recycle_entries(letter: str) -> list:
             if not name.upper().startswith("$I"):
                 continue
             ipath = os.path.join(siddir, name)
-            info = _parse_i_file(ipath)
+            info = _parse_i_file_ex(ipath)
             if info:
-                orig, size, rpath = info
-                out.append({"i": ipath, "r": rpath,
+                orig, size, rpath, del_ts = info
+                out.append({"i": ipath, "r": rpath, "del_ts": del_ts,
                             "orig": os.path.normpath(orig).lower(), "size": size})
     return out
 
@@ -141,18 +167,25 @@ def recycle_restore(paths: list) -> dict:
         idx: dict[str, list] = {}
         for e in entries:
             idx.setdefault(e["orig"], []).append(e)
+        for lst in idx.values():
+            lst.sort(key=lambda item: -int(item.get("del_ts") or 0))
         for p in plist:
             key = os.path.normcase(os.path.normpath(p))
             cand = idx.get(key)
-            if not cand:
+            e = None
+            while cand:
+                top = cand.pop(0)          # 同路径多次删除：按最新删除时间优先，跳过孤立 $I
+                if os.path.lexists(top["r"]):
+                    e = top
+                    break
+            if not e:
                 results.append({"path": p, "ok": False,
                                 "error": "回收站里没有这个原始路径的条目"})
                 continue
-            e = cand.pop(0)          # 同路径多次删除：逐个还原
             parent = os.path.dirname(p)
             try:
                 os.makedirs(parent, exist_ok=True)
-                if os.path.exists(p):
+                if os.path.lexists(p):
                     results.append({"path": p, "ok": False,
                                     "error": "原位置已被占用，未还原"})
                     continue
@@ -171,16 +204,28 @@ def recycle_restore(paths: list) -> dict:
             "total": len(results), "results": results}
 
 
-def _size_of_dir(path: str) -> int:
+def _size_of_dir(path: str, limit: int = 0) -> int:
     total = 0
-    for root, _dirs, files in os.walk(path, onerror=lambda e: None):
-        for f in files:
-            try:
-                fp = os.path.join(root, f)
-                if not os.path.islink(fp):
-                    total += os.path.getsize(fp)
-            except OSError:
-                continue
+    stack = [path]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for e in it:
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                        if getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                            continue
+                        if stat.S_ISDIR(st.st_mode):
+                            stack.append(e.path)
+                        elif stat.S_ISREG(st.st_mode):
+                            total += st.st_size
+                            if limit > 0 and total > limit:
+                                return total
+                    except OSError:
+                        continue
+        except OSError:
+            continue
     return total
 
 
@@ -242,7 +287,12 @@ def _purge_recycle_bin(letter: str) -> dict:
     def _rm_any(p: str) -> None:
         """删一个 $I/$R 条目（可能是文件也可能是目录），失败抛 OSError。"""
         if os.path.islink(p) or _core._is_reparse_dir(p):
-            os.rmdir(p) if os.path.isdir(p) else os.remove(p)
+            try:
+                st = os.lstat(p)
+                is_dir_link = bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_DIRECTORY)
+            except OSError:
+                is_dir_link = os.path.isdir(p)
+            os.rmdir(p) if is_dir_link else os.remove(p)
         elif os.path.isdir(p):
             def _onerr(func, fp, _exc):
                 if not os.path.islink(fp) and not _core._is_reparse_dir(fp):
@@ -256,7 +306,11 @@ def _purge_recycle_bin(letter: str) -> dict:
             os.chmod(p, stat.S_IWRITE)
             os.remove(p)
 
-    for sid in os.listdir(root):
+    try:
+        sids = os.listdir(root)
+    except OSError:
+        return out
+    for sid in sids:
         sid_dir = os.path.join(root, sid)
         if not os.path.isdir(sid_dir):
             continue

@@ -15,6 +15,7 @@ from __future__ import annotations  # S-01: 3.8/3.9 下 PEP 585/604 注解求值
 import itertools
 import os
 import re
+import tempfile
 
 import ocleaner.core as _core
 
@@ -243,10 +244,11 @@ BROWSER_CACHE_DIRS = {
     "media cache", "application cache", "service worker",
     "cachestorage", "scriptcache", "jscache", "blob_storage",
 }
-ZONE_CACHE_EXEMPT = ALLOWED_CONTAINER_NAMES | BROWSER_CACHE_DIRS | {
+_BROWSER_ONLY_CACHE_DIRS = {"blob_storage", "service worker"}
+ZONE_CACHE_EXEMPT = (ALLOWED_CONTAINER_NAMES | (BROWSER_CACHE_DIRS - _BROWSER_ONLY_CACHE_DIRS) | {
     "inetcache", "dxcache", "glcache", "d3dscache",
     "deliveryoptimization", "wer", "tempstate", "webcache",
-}
+})
 
 def _looks_like_game_install(path: str) -> bool:
     """判断目录是否是一个游戏本体（而非缓存）。
@@ -405,7 +407,16 @@ def check_deletable(path: str, kind: str = "tree",
             kind == "files"
             and [p.lower() for p in parts[-5:]] == ["appdata", "local", "microsoft", "windows", "explorer"]
         )
-        _is_cache = _is_explorer_files or (
+        _is_browser_only_cache = (
+            zone != "user"
+            and any(p.lower() in _BROWSER_ONLY_CACHE_DIRS for p in scan_parts)
+            and any(
+                os.path.isdir(os.path.join(drive_root, *parts[:i + 1]))
+                and _looks_like_browser_profile(os.path.join(drive_root, *parts[:i + 1]))
+                for i in range(len(parts) - 1)
+            )
+        )
+        _is_cache = _is_explorer_files or _is_browser_only_cache or (
             zone != "user" and any(p.lower() in _ex for p in scan_parts)
         )
         if not _is_cache:
@@ -448,13 +459,15 @@ def check_deletable(path: str, kind: str = "tree",
     # 多个版本号目录）就拒绝 —— 这种容器会随程序卸载一起消失，单独删它
     # 只会把软件删残。系统容器（\Windows\Temp、AppData\Local\Temp）的
     # 祖先都在下面的豁免名单里，不受影响。
-    if leaf in ALLOWED_CONTAINER_NAMES:
+    # 覆盖 ALLOWED_CONTAINER_NAMES 与全部 ZONE_CACHE_EXEMPT 祖先/末级，
+    # 防止 Program Files\<程序>\GPUCache 或 <程序>\temp\sub 绕过已安装程序保护。
+    if leaf in ALLOWED_CONTAINER_NAMES or any(p.lower() in ZONE_CACHE_EXEMPT for p in parts):
         _safe_ancestors = {
             "windows", "program files", "program files (x86)", "users",
             "appdata", "local", "locallow", "roaming", "local settings",
             "programdata", "temp", "tmp", "inetcache", "$recycle.bin",
         }
-        _home_low = os.path.expanduser("~").lower().rstrip("\\")
+        _home_low = os.path.normpath(_core._long_path(os.path.expanduser("~"))).lower().rstrip("\\")
         for i in range(len(parts) - 1):
             if parts[i].lower() in _safe_ancestors:
                 continue
@@ -469,18 +482,29 @@ def check_deletable(path: str, kind: str = "tree",
                     f"拒绝：{parts[-1]} 是已安装程序（{parts[i]}）自带的目录，"
                     "会随程序卸载一起清理，不能单独删除")
 
-    home = os.path.expanduser("~").lower().rstrip("\\")
+    home = os.path.normpath(_core._long_path(os.path.expanduser("~"))).lower().rstrip("\\")
     if low in (home, os.path.join(home, "appdata").lower()) or home.startswith(low.rstrip("\\") + "\\"):
         return False, "拒绝：不允许清理用户主目录或其父目录"
 
-    # 仓库自身及其祖先目录、迁移后的数据目录均受硬保护。
+    # 仓库自身及其祖先目录、迁移后的数据目录及其祖先目录均受硬保护（展开 8.3 短名/链接）。
     try:
-        base_low = str(_core.BASE_DIR).lower().rstrip("\\")
+        def _norm_self(p_obj) -> str:
+            s = os.path.normpath(os.path.abspath(_core._long_path(str(p_obj))))
+            try:
+                s = _core._realpath_strict(s)
+            except OSError:
+                pass
+            return os.path.normpath(s).lower().rstrip("\\")
+
+        base_low = _norm_self(_core.BASE_DIR)
         if (low == base_low or low.startswith(base_low + "\\")
                 or base_low.startswith(low.rstrip("\\") + "\\")):
             return False, "拒绝：目标是 O-Cleaner 自身或其数据目录"
-        data_low = str(_core.DATA_DIR).lower().rstrip("\\")
-        if low == data_low or low.startswith(data_low + "\\"):
+        data_low = _norm_self(_core.DATA_DIR)
+        tmp_low = _norm_self(tempfile.gettempdir())
+        _data_in_tmp = (data_low == tmp_low or data_low.startswith(tmp_low + "\\"))
+        if (low == data_low or low.startswith(data_low + "\\")
+                or (not _data_in_tmp and data_low.startswith(low.rstrip("\\") + "\\"))):
             return False, "拒绝：目标是 O-Cleaner 自身或其数据目录"
     except Exception:
         pass

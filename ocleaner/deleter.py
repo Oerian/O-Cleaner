@@ -171,10 +171,11 @@ def rm_tree_strict(path: str) -> tuple[bool, bool, str]:
         if rm(path):
             return True, False, ""
         return False, False, "目录链接无法移除"
-    staging = path.rstrip("\\/") + f".oc-deleting-{os.getpid()}-{secrets.token_hex(4)}"
-    _journal_stage(path, staging)
+    norm_path = os.path.normpath(path.rstrip("\\/"))
+    staging = norm_path + f".oc-deleting-{os.getpid()}-{secrets.token_hex(4)}"
+    _journal_stage(norm_path, staging)
     try:
-        os.rename(path, staging)
+        os.rename(norm_path, staging)
     except OSError as exc:
         _journal_done(staging)
         return False, False, (f"目录被占用或无法移动，未删除任何内容"
@@ -252,11 +253,13 @@ def recover_pending_deletes() -> list[dict]:
         for item in data:
             if not isinstance(item, dict):
                 continue
-            orig, stage = str(item.get("original") or ""), str(item.get("staging") or "")
-            if not orig or not stage:
+            orig_raw, stage_raw = str(item.get("original") or ""), str(item.get("staging") or "")
+            if not orig_raw or not stage_raw:
                 continue
+            orig = os.path.normpath(orig_raw.rstrip("\\/"))
+            stage = os.path.normpath(stage_raw.rstrip("\\/"))
             if (os.path.dirname(orig).lower() != os.path.dirname(stage).lower()
-                    or not os.path.basename(stage).startswith(os.path.basename(orig.rstrip("\\/")) + ".oc-deleting-")):
+                    or not os.path.basename(stage).startswith(os.path.basename(orig) + ".oc-deleting-")):
                 continue
             try:
                 if os.path.lexists(stage) and not os.path.lexists(orig):
