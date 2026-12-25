@@ -2289,6 +2289,94 @@ class CDP {
     if (_seedRoot) fs.rmSync(_seedRoot, { recursive: true, force: true });
   } catch (e) {}
 
+  // 注入乱序响应，确认只有最新请求能更新页面。
+  const races = await evaluate(`(async () => {
+    const origApi = apiJSON, origFetch = window.fetch, origReconnect = _startReconnect;
+    const before = STATE, prev = SCAN, label = $('btnScan').textContent;
+    const stamp = $('scantime').innerHTML;
+    let reconnect = 0;
+    try {
+      _startReconnect = () => { reconnect++; };
+      window.fetch = async () => { throw new DOMException('cancel','AbortError'); };
+      await origApi('/cancelled').catch(()=>{});
+      window.fetch = async () => new Response('{"error":"test"}',{status:500});
+      await origApi('/error').catch(()=>{});
+      window.fetch = origFetch;
+      const pending = [];
+      apiJSON = async (url,opts) => (url.includes('/scan?') || url.includes('/state?'))
+        ? new Promise(resolve=>pending.push(resolve)) : origApi(url,opts);
+      const one = scan(), two = scan();
+      pending[0]({results:[],scan_time:'older'});
+      await one;
+      const busy = $('btnScan').disabled;
+      pending[1]({results:[],scan_time:'newer'});
+      await two;
+      const restored = $('btnScan').textContent === label;
+      const broken = scan();
+      pending[2]({error:'temporary failure'});
+      const failed = !(await broken) && $('scantime').textContent.includes('temporary failure');
+      pending.splice(2);
+      const first = loadState(), second = loadState();
+      pending[3](before);
+      await second;
+      pending[2]({...before, stale:true});
+      await first;
+      return {failed,busy,restored,reconnect,fresh:!STATE.stale};
+    } finally {
+      apiJSON=origApi; window.fetch=origFetch; _startReconnect=origReconnect;
+      STATE=before; SCAN=prev; $('btnScan').textContent=label; $('scantime').innerHTML=stamp;
+    }
+  })()`);
+  check("取消请求和单个接口错误不会触发整页重载", races.reconnect===0,JSON.stringify(races));
+  check("重叠扫描仅最新请求可解锁按钮并恢复文案",races.busy && races.restored);
+  check("迟到的状态响应不会覆盖最新数据",races.fresh);
+  check("扫描接口报错时显示失败原因",races.failed);
+
+  const interaction = await evaluate(`(async () => {
+    const original = apiJSON, prior = selected, stage = $('analysisStage');
+    const name = $('ruleName').value, auto = $('ruleAuto').checked;
+    const savedStage = document.createDocumentFragment();
+    while (stage.firstChild) savedStage.appendChild(stage.firstChild);
+    let saves = 0, active = 0, peak = 0, polls = 0;
+    const wait = n => new Promise(resolve => setTimeout(resolve,n));
+    try {
+      apiJSON = async (url,opts) => {
+        if (url.endsWith('/custom-rules')) {
+          saves++;
+          await wait(50);
+          return {error:'test-only'};
+        }
+        if (url.endsWith('/dupfiles/progress')) {
+          polls++;
+          peak=Math.max(peak,++active);
+          await wait(900);
+          active--;
+          return {phase:'hashing',done:1,total:2};
+        }
+        if (url.endsWith('/dupfiles')) {
+          await wait(1700);
+          return {groups:[]};
+        }
+        return original(url,opts);
+      };
+      selected=new Set(['test-only']);
+      $('ruleName').value='test-only';
+      $('ruleAuto').checked=false;
+      renderRules();
+      const pending=saveRule(), locked=$('btnRuleSave').disabled;
+      await Promise.all([pending,saveRule()]);
+      const restored=!$('btnRuleSave').disabled;
+      await openDupFiles();
+      return {saves,locked,restored,peak,polls};
+    } finally {
+      apiJSON=original; selected=prior; $('ruleName').value=name; $('ruleAuto').checked=auto;
+      stage.replaceChildren(savedStage);
+      renderRules(); renderPresets(); updateFooter();
+    }
+  })()`);
+  check("规则保存防重复提交且失败后可重试",interaction.saves===1 && interaction.locked && interaction.restored);
+  check("重复文件进度接口慢响应时无并发积压",interaction.polls>0 && interaction.peak===1);
+
   // 截图
   try {
     const shot = await cdp.send("Page.captureScreenshot",

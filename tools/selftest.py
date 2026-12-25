@@ -2708,14 +2708,10 @@ def phase2() -> None:
 
                                   "path": str(SANDBOX / "tree"), "kind": "tree"})
 
-            if r["failed"] >= 1:
-
-                check("被占用的目录计入 failed 而非崩溃", True,
-
-                      f"failed={r['failed']} skipped={r['skipped']}")
-
+            if r["failed"] >= 1 or "占用" in (r.get("error") or ""):
+                check("占用文件触发拦截，未计入释放空间",
+                      r["freed"] == 0 and (SANDBOX / "tree" / "a2.bin").is_file())
             else:
-
                 skip("被占用文件测试", "本机未对该文件加锁")
 
             # 三态删除（rm_tree_strict）之后的语义：文件被占用 → 目录改名

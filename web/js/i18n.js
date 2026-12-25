@@ -109,6 +109,8 @@ const I18N_EN = {
   "rules.help": "Save the current selection as a rule to re-apply it with one click later; tick \"Clean right after saving\" to clean these items immediately upon saving.",
   "rules.namePh": "Name the rule, e.g. \"Weekly cache cleanup\"",
   "rules.auto": "Clean right after saving",
+  "rules.saving": "Saving…",
+  "rules.saveError": "Could not save rule: ",
   "rules.saveBtn": "Save current selection as rule",
   "rules.bundleHead": "Import / export custom data (units & explanations)",
   "rules.bundleDesc": "Bundles conversion units, explanation/verdict overrides and fixed-item rules into one JSON for machine migration or for the AI to generate from the spec and import back. Format: docs\\CUSTOMIZE.md; every item is validated on import with a reason for each rejection.",

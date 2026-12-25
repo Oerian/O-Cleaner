@@ -133,10 +133,14 @@ function qs() {
   q.set("lang", langParam());
   return q;
 }
+let stateRequest = 0, scanRequest = 0;
 async function loadState() {
+  const request = ++stateRequest;
   const myDrive = drive, myScope = scope;   // 换盘/换范围守卫：响应到达时已变则丢弃
-  STATE = await apiJSON(`${API}/__oc__/state?${qs()}`);
-  if (drive !== myDrive || scope !== myScope) return;
+  const data = await apiJSON(`${API}/__oc__/state?${qs()}`);
+  if (request !== stateRequest || drive !== myDrive || scope !== myScope) return false;
+  if (!data || data.error) throw new Error(data?.error || t("up.fail","检查失败"));
+  STATE = data;
   $("ver").textContent = STATE.app?.version ? "v" + STATE.app.version : "";
   $("upCur").textContent = $("ver").textContent || "";
   // 后端 tagline 是中文；英文界面下用字典文案，避免覆盖掉翻译
@@ -227,13 +231,15 @@ function renderSchSummary() {
   });
 }
 async function scan() {
+  const request = ++scanRequest;
   const b = $("btnScan");
-  const myDrive = drive, myScope = scope;   // 换盘守卫：在途响应若盘符已变则整体丢弃
-  const old = b.textContent; b.disabled = true; b.textContent = t("scan.running","扫描中…");
+  const myDrive = drive, myScope = scope, myPath = customPath;   // 换盘守卫：在途响应若盘符已变则整体丢弃
+  b.disabled = true; b.textContent = t("scan.running","扫描中…");
   $("scantime").innerHTML = `<span class="spin"></span>${t("scan.tallying","正在统计…")}`;
   try {
     const data = await apiJSON(`${API}/__oc__/scan?${qs()}`);
-    if (drive !== myDrive || scope !== myScope) return;   // 旧盘的迟到响应，不渲染
+    if (request !== scanRequest || customPath !== myPath || drive !== myDrive || scope !== myScope) return;   // 旧盘的迟到响应，不渲染
+    if (!Array.isArray(data?.results)) throw new Error(data?.error || t("up.fail","检查失败"));
     SCAN = {};
     (data.results || []).forEach(r => SCAN[r.id] = r);
     renderPresets();          // 预设按钮上的「预计可清 n 项」随扫描结果刷新
@@ -241,10 +247,16 @@ async function scan() {
     $("scantime").textContent = t("scan.lastTime","上次扫描 {v}").replace("{v}", data.scan_time);
     // 扫描后不自动套预设：勾选只由用户点「一键预设」或手动勾选决定
     updateFooter();
+    return true;
   } catch (e) {
-    if (drive !== myDrive || scope !== myScope) return;   // 旧盘/旧范围的失败同样不打扰
+    if (request !== scanRequest || customPath !== myPath || drive !== myDrive || scope !== myScope) return;   // 旧盘/旧范围的失败同样不打扰
     $("scantime").innerHTML = '<span class="res-err">' + t("scan.fail","扫描失败：") + esc(e.message) + "</span>";
-  } finally { b.disabled = false; b.textContent = old; }
+  } finally {
+    if (request === scanRequest) {
+      b.disabled = false;
+      b.textContent = t("btn.scan","重新扫描");
+    }
+  }
 }
 
 /* ==================== 盘符 ==================== */
@@ -271,7 +283,12 @@ function renderDrives() {
     // 「为什么 D 盘有浏览器缓存」这种困惑，而它们本来在 C 盘清单里就有。
     applyDefaultScope();
     renderDrives();
-    await loadState();
+    try {
+      if (await loadState() === false) return;
+    } catch (e) {
+      if (drive === n.dataset.l) toast(t("scan.fail","扫描失败：") + e.message);
+      return;
+    }
     scan();                           // 背景刷新常规项
     if (view === "steam") {
       renderSteamPage();
@@ -1349,11 +1366,12 @@ function renderFsGroups() {
   }));
 }
 
+let savingRule = false;
 function renderRules() {
   const rules = STATE.custom_rules || [];
   $("ruleSelInfo").textContent = selected.size
     ? t("rule.selectedN","当前已勾选 {n} 项").replace("{n}", selected.size) : t("rule.selectedNone","当前未勾选任何项");
-  $("btnRuleSave").disabled = selected.size === 0;
+  $("btnRuleSave").disabled = savingRule || selected.size === 0;
 
   if (!rules.length) {
     $("ruleList").innerHTML =
@@ -1434,25 +1452,39 @@ function renderRules() {
 }
 
 async function saveRule() {
+  if (savingRule) return;
   const name = $("ruleName").value.trim();
   if (!name) { toast(t("rule.needName","请先给规则起个名字")); $("ruleName").focus(); return; }
   if (!selected.size) { toast(t("rule.needPick","请先勾选要保存的清理项")); return; }
   const auto = $("ruleAuto").checked;
-  if (auto && !(await uiConfirm(
-      t("rule.auto1","规则「{n}」将保存，并立即清理这 {m} 项，预计释放 ").replace("{n}", name).replace("{m}", selected.size) +
-      t("rule.auto2","{v}。\n\n直接删除、不经过回收站，确认继续？").replace("{v}", fmt(selTotal())), { danger: true }))) return;
+  const ids = [...selected], sourceDrive = drive, sourcePath = customPath;
+  const button = $("btnRuleSave");
+  savingRule = true;
+  button.disabled = true;
+  try {
+    if (auto && !(await uiConfirm(
+        t("rule.auto1","规则「{n}」将保存，并立即清理这 {m} 项，预计释放 ").replace("{n}", name).replace("{m}", ids.length) +
+        t("rule.auto2","{v}。\n\n直接删除、不经过回收站，确认继续？").replace("{v}", fmt(selTotal())), { danger: true }))) return;
 
-  const res = await apiJSON(`${API}/__oc__/custom-rules`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "add", name, ids: [...selected],
-                           drive, auto, custom_path: customPath })
-  });
-  if (res.error) { toast(res.error); return; }
-  STATE.custom_rules = res.rules;
-  $("ruleName").value = ""; $("ruleAuto").checked = false;
-  renderRules();
-  toast(t("toast.ruleSaved","已保存规则「{n}」（{m} 项）").replace("{n}", name).replace("{m}", selected.size));
-  if (auto) await runRule(res.saved, true);
+    button.textContent = t("rules.saving","保存中…");
+    const res = await apiJSON(`${API}/__oc__/custom-rules`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "add", name, ids,
+                             drive: sourceDrive, auto, custom_path: sourcePath })
+    });
+    if (res.error) { toast(res.error); return; }
+    STATE.custom_rules = res.rules;
+    if ($("ruleName").value.trim() === name) $("ruleName").value = "";
+    $("ruleAuto").checked = false;
+    toast(t("toast.ruleSaved","已保存规则「{n}」（{m} 项）").replace("{n}", name).replace("{m}", ids.length));
+    if (auto) await runRule(res.saved, true);
+  } catch (e) {
+    toast(t("rules.saveError","规则保存失败：") + e.message);
+  } finally {
+    savingRule = false;
+    button.textContent = t("rules.saveBtn","保存当前勾选为规则");
+    renderRules();
+  }
 }
 
 async function runRule(rule, silent) {
@@ -5046,16 +5078,19 @@ async function openDupFiles() {
     <div class="mbody"><div class="empty"><span class="spin"></span>
       ${t("dup.loading","正在检查重复文件…")}</div>
       <div id="dupProg" class="hint" style="margin-top:8px"></div></div>`;
+  let polling = false, finished = false;
   const progTimer = setInterval(async () => {
     if (_anSeq !== anSeq) { clearInterval(progTimer); return; }
+    if (polling) return;
+    polling = true;
     try {
       const pr = await apiJSON(`${API}/__oc__/dupfiles/progress`);
-      if (_anSeq !== anSeq) return;
+      if (finished || _anSeq !== anSeq) return;
       const el = $("dupProg");
       if (el && pr.phase === "hashing" && pr.total > 0)
         el.textContent = t("dup.prog", "全量哈希核验中：{done}/{total} 个文件")
           .replace("{done}", pr.done).replace("{total}", pr.total);
-    } catch (_) { /* 轮询失败不打扰 */ }
+    } catch (_) { /* 轮询失败不打扰 */ } finally { polling = false; }
   }, 600);
   let r;
   try {
@@ -5066,6 +5101,7 @@ async function openDupFiles() {
   } catch (e) {
     r = { error: String(e) };
   } finally {
+    finished = true;
     clearInterval(progTimer);
   }
   if (_anSeq !== anSeq) return;  // 用户已切走：旧结果作废，不覆盖新页签
@@ -6373,8 +6409,12 @@ $("btnCustom").addEventListener("click", async () => {
   const v = $("customPath").value.trim();
   if (!v) { toast(t("custom.needPath","请先填写一个目录路径")); return; }
   customPath = v; selected.clear(); subSel = {}; SCAN = {};
-  await loadState(); await scan();
-  toast(t("toast.customDone","已扫描自定义目录：") + v);
+  try {
+    if (await loadState() === false || customPath !== v) return;
+    if (await scan() && customPath === v) toast(t("toast.customDone","已扫描自定义目录：") + v);
+  } catch (e) {
+    if (customPath === v) toast(t("scan.fail","扫描失败：") + e.message);
+  }
 });
 $("btnCustomClear").addEventListener("click", async () => {
   if (!customPath) return;
@@ -7386,10 +7426,9 @@ async function apiJSON(url, opts) {
   try {
     r = await fetch(url, opts);
   } catch (e) {
-    _startReconnect();
+    if (!opts?.signal?.aborted && e.name !== "AbortError") _startReconnect();
     throw e;
   }
-  if (r.status >= 500 && r.status < 600) _startReconnect();
   _apiDownSince = 0;
   return await r.json();
 }
@@ -7397,22 +7436,29 @@ async function apiJSON(url, opts) {
    （彻底放弃旧会话，不残留死页）。 */
 function _startReconnect() {
   if (_apiDownSince) return;
-  _apiDownSince = Date.now();
-  const t0 = setInterval(async () => {
+  const started = _apiDownSince = Date.now();
+  const probe = async () => {
+    if (_apiDownSince !== started) return;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 4000);
     try {
-      const rr = await fetch(`${API}/__oc__/state?drive=C`);
-      if (rr.ok) {
-        clearInterval(t0);
+      const rr = await fetch(`${API}/__oc__/ping`, {signal: ac.signal, cache: "no-store"});
+      if (rr.ok && (await rr.json()).app === "O-Cleaner" && _apiDownSince === started) {
         _apiDownSince = 0;
         location.reload();
+        return;
       }
     } catch (_) { /* 服务还没起来，继续等 */ }
-    if (Date.now() - _apiDownSince > 120000) {
-      clearInterval(t0);
+    finally { clearTimeout(timer); }
+    if (_apiDownSince !== started) return;
+    if (Date.now() - started > 120000) {
       _apiDownSince = 0;
       toast(t("api.dead", "服务未恢复——请手动重新运行 O-Cleaner 并刷新本页"));
+      return;
     }
-  }, 2000);
+    setTimeout(probe, 2000);
+  };
+  setTimeout(probe, 2000);
 }
 
 /* ==================== 启动 ==================== */
